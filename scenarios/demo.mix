@@ -1,0 +1,25 @@
+# Three tone "sources": a host, a remote guest whose clock runs 120 ppm fast,
+# and a stereo music bed whose clock runs 60 ppm slow.
+rate 48000
+block 48
+duration 30
+
+channel host mono tone 220 -12
+channel guest mono tone 330 -12 drift 120
+channel music stereo tone 440 -24 drift -60
+
+# A monitor mix fed before the faders, and the guest's return (program minus the guest).
+aux monitor
+mixminus guest
+
+at 0 pan host -0.5
+at 0 pan guest 0.5
+at 0 send host monitor 0 pre
+at 0 send guest monitor -6 pre
+
+at 5 fader music -10
+at 10 mute host on
+at 12 mute host off
+at 15 fader guest -inf
+at 20 fader guest 0
+at 25 program music off

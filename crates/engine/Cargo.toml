@@ -1,0 +1,17 @@
+[package]
+name = "mixer-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mixer-dsp.workspace = true
+mixer-input.workspace = true
+mixer-meter.workspace = true
+mixer-strip.workspace = true
+rtrb.workspace = true
+triple_buffer.workspace = true
+
+[dev-dependencies]
+assert_no_alloc = { workspace = true, features = ["warn_debug"] }

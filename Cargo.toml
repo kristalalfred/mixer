@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+mixer-dsp = { path = "crates/dsp" }
+mixer-input = { path = "crates/input" }
+mixer-strip = { path = "crates/strip" }
+mixer-meter = { path = "crates/meter" }
+mixer-engine = { path = "crates/engine" }
+
+assert_no_alloc = "1.1.2"
+ebur128 = "0.1.10"
+hound = "3.5.1"
+rtrb = "0.4.0"
+rubato = "5.0.1"
+triple_buffer = "9.0.0"
+
+[profile.dev]
+opt-level = 0
+debug = false

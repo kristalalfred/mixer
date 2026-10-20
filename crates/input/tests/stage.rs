@@ -1,0 +1,161 @@
+use mixer_input::{InputSpec, InputStage, InputWriter, input};
+use std::f64::consts::TAU;
+use std::time::Duration;
+
+const ENGINE_RATE: u32 = 48_000;
+const BLOCK: usize = 48;
+
+struct Source {
+    writer: InputWriter,
+    rate: f64,
+    nominal_rate: f64,
+    hz: f64,
+    phase: f64,
+    owed_frames: f64,
+    packet_frames: usize,
+    pending: Vec<f32>,
+}
+
+impl Source {
+    fn new(writer: InputWriter, rate: u32, drift_ppm: f64, packet: Duration) -> Self {
+        Self {
+            writer,
+            rate: rate as f64 * (1.0 + drift_ppm * 1e-6),
+            nominal_rate: rate as f64,
+            hz: 1000.0,
+            phase: 0.0,
+            owed_frames: 0.0,
+            packet_frames: (packet.as_secs_f64() * rate as f64) as usize,
+            pending: Vec::new(),
+        }
+    }
+
+    fn advance(&mut self, seconds: f64) {
+        self.owed_frames += self.rate * seconds;
+        while self.owed_frames >= 1.0 {
+            self.owed_frames -= 1.0;
+            self.pending.push((0.5 * self.phase.sin()) as f32);
+            self.phase = (self.phase + TAU * self.hz / self.nominal_rate) % TAU;
+        }
+        while self.pending.len() >= self.packet_frames {
+            let packet: Vec<f32> = self.pending.drain(..self.packet_frames).collect();
+            self.writer.push(&packet);
+        }
+    }
+}
+
+fn mono_input(source_rate: u32, latency_ms: u64) -> (InputWriter, InputStage) {
+    input(&InputSpec {
+        channels: 1,
+        source_rate,
+        engine_rate: ENGINE_RATE,
+        block_size: BLOCK,
+        latency: Duration::from_millis(latency_ms),
+    })
+    .unwrap()
+}
+
+fn block_seconds() -> f64 {
+    BLOCK as f64 / ENGINE_RATE as f64
+}
+
+#[test]
+fn converts_a_44k1_source_to_the_engine_rate() {
+    let (writer, mut stage) = mono_input(44_100, 20);
+    let mut source = Source::new(writer, 44_100, 0.0, Duration::from_millis(10));
+    let mut out = vec![0.0; BLOCK];
+    let mut output = Vec::new();
+    for _ in 0..2_000 {
+        source.advance(block_seconds());
+        stage.read(&mut out);
+        output.extend_from_slice(&out);
+    }
+    let last_second = &output[output.len() - ENGINE_RATE as usize..];
+    let rising_crossings = last_second
+        .windows(2)
+        .filter(|pair| pair[0] < 0.0 && pair[1] >= 0.0)
+        .count();
+    assert!(
+        (999..=1001).contains(&rising_crossings),
+        "{rising_crossings}"
+    );
+    assert_eq!(stage.status().underruns, 0);
+}
+
+#[test]
+fn holds_its_latency_against_a_fast_bursty_source() {
+    let (writer, mut stage) = mono_input(ENGINE_RATE, 40);
+    let mut source = Source::new(writer, ENGINE_RATE, 150.0, Duration::from_millis(20));
+    let mut out = vec![0.0; BLOCK];
+    let blocks = (150.0 / block_seconds()) as usize;
+    let mut buffered = Vec::new();
+    let mut corrections = Vec::new();
+    for block in 0..blocks {
+        source.advance(block_seconds());
+        stage.read(&mut out);
+        if block as f64 * block_seconds() > 90.0 {
+            let status = stage.status();
+            buffered.push(status.buffered_ms);
+            corrections.push(status.correction_ppm);
+        }
+    }
+    let status = stage.status();
+    assert!(status.running);
+    assert_eq!((status.underruns, status.resyncs), (0, 0));
+    let correction = corrections.iter().sum::<f32>() / corrections.len() as f32;
+    assert!(
+        (correction - 150.0).abs() < 2.0,
+        "average correction {correction} ppm"
+    );
+    let average = buffered.iter().sum::<f32>() / buffered.len() as f32;
+    assert!(
+        (average - 40.0).abs() < 12.0,
+        "average buffered {average} ms"
+    );
+}
+
+#[test]
+fn fades_out_when_the_source_stops_and_restarts_when_it_returns() {
+    let (writer, mut stage) = mono_input(ENGINE_RATE, 20);
+    let mut source = Source::new(writer, ENGINE_RATE, 0.0, Duration::from_millis(1));
+    let mut out = vec![0.0; BLOCK];
+    for _ in 0..500 {
+        source.advance(block_seconds());
+        stage.read(&mut out);
+    }
+    assert!(stage.status().running);
+
+    for _ in 0..100 {
+        stage.read(&mut out);
+    }
+    let status = stage.status();
+    assert!(!status.running);
+    assert_eq!(status.underruns, 1);
+    assert!(out.iter().all(|sample| *sample == 0.0));
+
+    for _ in 0..500 {
+        source.advance(block_seconds());
+        stage.read(&mut out);
+    }
+    assert!(stage.status().running);
+    assert!(out.iter().any(|sample| *sample != 0.0));
+}
+
+#[test]
+fn drops_back_to_its_latency_after_a_burst() {
+    let (writer, mut stage) = mono_input(ENGINE_RATE, 20);
+    let mut source = Source::new(writer, ENGINE_RATE, 0.0, Duration::from_millis(1));
+    let mut out = vec![0.0; BLOCK];
+    for _ in 0..500 {
+        source.advance(block_seconds());
+        stage.read(&mut out);
+    }
+    source.advance(0.3);
+    for _ in 0..10 {
+        source.advance(block_seconds());
+        stage.read(&mut out);
+    }
+    let status = stage.status();
+    assert_eq!(status.resyncs, 1);
+    assert!(status.buffered_ms < 25.0, "{status:?}");
+}
