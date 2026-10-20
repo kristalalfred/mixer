@@ -1,0 +1,7 @@
+# EBU Tech 3341 case 1: a stereo 1 kHz tone at -23 dBFS reads -23 LUFS.
+channel tone stereo tone 1000 -23
+run 10s
+expect program momentary ~ -23 within 0.1
+expect program short-term ~ -23 within 0.1
+expect program integrated ~ -23 within 0.1
+expect program true-peak ~ -23 within 0.2

@@ -1,0 +1,99 @@
+use crate::Expectation;
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Engine(EngineSettings),
+    Channel(ChannelDecl),
+    Aux(String),
+    MixMinus {
+        channel: String,
+        name: String,
+    },
+    Remove(String),
+    Trim {
+        channel: String,
+        db: f32,
+    },
+    Fader {
+        target: String,
+        db: f32,
+    },
+    Mute {
+        target: String,
+        muted: bool,
+    },
+    Pan {
+        channel: String,
+        pan: f32,
+    },
+    Program {
+        channel: String,
+        assigned: bool,
+    },
+    Send {
+        channel: String,
+        aux: String,
+        db: f32,
+        tap: Tap,
+    },
+    Source {
+        channel: String,
+        change: SourceChange,
+    },
+    Run(Duration),
+    Record {
+        output: String,
+        path: PathBuf,
+    },
+    Meter(Option<String>),
+    Expect(Expectation),
+    Echo(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EngineSettings {
+    pub rate: Option<u32>,
+    pub block: Option<usize>,
+    pub channels: Option<usize>,
+    pub buses: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChannelDecl {
+    pub name: String,
+    pub layout: Layout,
+    pub signal: Signal,
+    pub rate: Option<u32>,
+    pub drift_ppm: f64,
+    pub latency: Option<Duration>,
+    pub packet: Option<Duration>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    Mono,
+    Stereo,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Signal {
+    Tone { hz: f64, dbfs: f32 },
+    Wav(PathBuf),
+    Silence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tap {
+    Pre,
+    Post,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SourceChange {
+    Stop,
+    Start,
+    Drift(f64),
+    Burst(Duration),
+}

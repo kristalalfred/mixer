@@ -93,6 +93,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
 
 [[package]]
+name = "mixer-cli"
+version = "0.1.0"
+dependencies = [
+ "mixer-script",
+ "mixer-sim",
+]
+
+[[package]]
 name = "mixer-dsp"
 version = "0.1.0"
 
@@ -126,11 +134,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "mixer-render"
+name = "mixer-script"
+version = "0.1.0"
+
+[[package]]
+name = "mixer-sim"
 version = "0.1.0"
 dependencies = [
  "hound",
  "mixer-engine",
+ "mixer-script",
 ]
 
 [[package]]

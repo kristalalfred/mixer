@@ -1,0 +1,28 @@
+# A guest's return carries everyone except the guest.
+channel host mono tone 220 -12
+channel guest mono tone 330 -12 drift 120
+channel music stereo tone 440 -24
+mixminus guest
+run 1s
+
+run 2s
+expect minus-guest tone 330 < -100
+expect minus-guest tone 220 ~ -15 within 0.1
+expect minus-guest tone 440 ~ -24 within 0.1
+expect program tone 330 ~ -15 within 0.1
+
+echo The return follows the other faders but not the program fader.
+fader host -10
+fader program -20
+run 100ms
+run 2s
+expect minus-guest tone 220 ~ -25 within 0.1
+expect program tone 220 ~ -45 within 0.1
+expect minus-guest tone 330 < -100
+
+echo The guest's own level never leaks into its return.
+fader guest 6
+run 100ms
+run 2s
+expect program tone 330 ~ -29 within 0.1
+expect minus-guest tone 330 < -100

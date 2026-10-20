@@ -1,0 +1,15 @@
+# Senders whose clocks drift, or that run at another rate, lock without dropouts.
+channel fast mono tone 330 -12 drift 150
+channel slow mono tone 440 -12 drift -150
+channel fast-packets mono tone 550 -12 drift 150 packet 20ms latency 40ms
+channel cd stereo tone 1000 -12 rate 44100 packet 10ms latency 30ms
+run 30s
+
+expect fast correction ~ 150 within 2
+expect slow correction ~ -150 within 2
+expect fast-packets underruns == 0
+expect fast-packets resyncs == 0
+expect fast-packets buffered ~ 30 within 15
+expect cd underruns == 0
+expect program tone 330 ~ -15 within 0.1
+expect program tone 1000 ~ -12 within 0.1

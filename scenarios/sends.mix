@@ -1,0 +1,29 @@
+# Aux sends tap before or after the channel fader, and mute silences both.
+channel host stereo tone 220 -12
+channel guest stereo tone 330 -12
+aux pre-mix
+aux post-mix
+send host pre-mix 0 pre
+send host post-mix 0 post
+send guest post-mix -6 post
+fader host -10
+run 100ms
+run 1s
+expect pre-mix tone 220 ~ -12 within 0.1
+expect post-mix tone 220 ~ -22 within 0.1
+expect post-mix tone 330 ~ -18 within 0.1
+expect pre-mix tone 330 < -100
+
+mute host on
+run 100ms
+run 1s
+expect pre-mix tone 220 < -100
+expect post-mix tone 220 < -100
+
+echo Bus faders scale the whole aux.
+mute host off
+fader post-mix -6
+run 100ms
+run 1s
+expect post-mix tone 220 ~ -28 within 0.1
+expect post-mix tone 330 ~ -24 within 0.1

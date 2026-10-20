@@ -1,0 +1,18 @@
+# A source that stops fades out, counts an underrun, and plays again when it resumes.
+channel guest mono tone 330 -12
+run 1s
+source guest stop
+run 100ms
+run 1s
+expect guest underruns == 1
+expect program tone 330 < -100
+
+source guest start
+run 1s
+expect program tone 330 ~ -15 within 0.5
+
+echo A burst after a network stall is skipped to get back to the set latency.
+source guest burst 300ms
+run 100ms
+expect guest resyncs == 1
+expect guest buffered < 25

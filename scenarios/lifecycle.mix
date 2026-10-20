@@ -1,0 +1,26 @@
+# Channels and buses come and go while the mixer runs, and their slots are reused.
+engine channels 2 buses 2
+channel host mono tone 220 -12
+run 1s
+channel guest mono tone 330 -12
+mixminus guest
+aux monitor
+send guest monitor 0 post
+run 1s
+expect program tone 330 ~ -15 within 0.3
+expect minus-guest tone 330 < -100
+expect monitor tone 330 ~ -15 within 0.3
+
+remove guest
+run 100ms
+run 1s
+expect program tone 330 < -100
+expect monitor tone 330 < -100
+
+remove monitor
+channel guest mono tone 550 -12
+aux monitor
+send guest monitor 0 post
+run 1s
+expect program tone 550 ~ -15 within 0.3
+expect monitor tone 550 ~ -15 within 0.3
