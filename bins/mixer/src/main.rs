@@ -27,6 +27,7 @@ send <channel> <aux> <db> pre|post
 source <channel> stop | start | drift <ppm> | burst <time>
 play <output> [<device>] [latency <time>]
 play <output> [rate <hz>] [drift <ppm>] [period <time>] [latency <time>]
+stop <output>
 run <time>
 record <output> <path>
 meter [<name>]

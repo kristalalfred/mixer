@@ -45,6 +45,7 @@ enum Output {
     Idle(Reader),
     Clock(u64),
     Device { playing: Playing, device: String },
+    Lost,
 }
 
 impl LiveSession {
@@ -88,6 +89,7 @@ impl LiveSession {
             } => self.live()?.desk.send(channel, aux, *db, *tap)?,
             Command::Source { channel, change } => self.live()?.change_source(channel, change)?,
             Command::Play(decl) => self.live()?.play(decl)?,
+            Command::Stop(output) => self.live()?.stop(output)?,
             Command::Run(length) => {
                 self.live()?;
                 std::thread::sleep(*length);
@@ -234,6 +236,7 @@ impl Live {
         match self.outputs.get(name) {
             None => return error(format!("no output named {name}")),
             Some(Output::Idle(_)) => {}
+            Some(Output::Lost) => return error(format!("{name} was lost when it last stopped")),
             Some(_) => return error(format!("{name} is already playing")),
         }
         let device = devices::find(&self.host, decl.device.as_deref(), Direction::Output)?;
@@ -268,6 +271,25 @@ impl Live {
         outcome
     }
 
+    fn stop(&mut self, name: &str) -> Result<()> {
+        match self.outputs.get(name) {
+            None => return error(format!("no output named {name}")),
+            Some(Output::Idle(_) | Output::Lost) => return error(format!("{name} is not playing")),
+            Some(_) => {}
+        }
+        let reader = match self.outputs.remove(name) {
+            Some(Output::Clock(id)) => self.driver.take(id),
+            Some(Output::Device { playing, .. }) => playing.stop(),
+            _ => unreachable!("checked above"),
+        };
+        let Some(reader) = reader else {
+            self.outputs.insert(name.to_string(), Output::Lost);
+            return error(format!("{name} did not come back from its device"));
+        };
+        self.outputs.insert(name.to_string(), Output::Idle(reader));
+        Ok(())
+    }
+
     fn measure(&mut self, expectation: &Expectation) -> Result<f64> {
         let target = expectation.target.as_str();
         let Some(output) = self.outputs.get(target) else {
@@ -288,7 +310,9 @@ impl Live {
             (_, Output::Clock(_)) => error(format!(
                 "{target} plays on the clock device, so it is not retimed"
             )),
-            (_, Output::Idle(_)) => error(format!("{target} is not played on a device")),
+            (_, Output::Idle(_) | Output::Lost) => {
+                error(format!("{target} is not played on a device"))
+            }
         }
     }
 
@@ -315,6 +339,7 @@ impl Live {
             let peak = self.desk.output_peak_dbfs(&name)?;
             let place = match &self.outputs[&name] {
                 Output::Idle(_) => "not playing".to_string(),
+                Output::Lost => "lost".to_string(),
                 Output::Clock(_) => format!("on {}", self.driver.name()),
                 Output::Device { device, .. } => format!("on {device}"),
             };

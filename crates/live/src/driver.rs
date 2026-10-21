@@ -3,9 +3,10 @@ use crate::stream::{SCRATCH_FRAMES, write_stereo};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use mixer_engine::{Engine, Reader};
 use rtrb::{Consumer, Producer, RingBuffer};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_DIRECT: usize = 16;
+pub(crate) const HANDBACK_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(crate) struct Driver {
     _stream: cpal::Stream,
@@ -123,6 +124,21 @@ impl Driver {
     pub fn remove(&mut self, id: u64) {
         self.reclaim();
         let _ = self.changes.push(Change::Remove(id));
+    }
+
+    pub fn take(&mut self, id: u64) -> Option<Reader> {
+        self.reclaim();
+        self.changes.push(Change::Remove(id)).ok()?;
+        let deadline = Instant::now() + HANDBACK_TIMEOUT;
+        while Instant::now() < deadline {
+            while let Ok(direct) = self.retired.pop() {
+                if direct.id == id {
+                    return Some(direct.reader);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        None
     }
 
     fn reclaim(&mut self) {

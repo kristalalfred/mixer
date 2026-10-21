@@ -176,3 +176,29 @@ fn devices_are_refused_with_a_reason() {
         )
     );
 }
+
+#[test]
+fn a_stopped_output_returns_to_the_engine_and_can_play_again() {
+    let mut session = Session::new();
+    script(
+        &mut session,
+        "channel host stereo tone 1000 -6\nplay program rate 44100\nrun 500ms\nstop program\nrun 500ms",
+    );
+    assert!(matches!(
+        execute(&mut session, "expect program tone 1000 ~ -6 within 0.1"),
+        Ok(Some(Report::Check { passed: true, .. }))
+    ));
+    assert_eq!(
+        execute(&mut session, "expect program correction == 0"),
+        Err("program is not played on a device".into())
+    );
+    assert_eq!(
+        execute(&mut session, "stop program"),
+        Err("program is not playing".into())
+    );
+    script(&mut session, "play program drift 50\nrun 500ms");
+    assert!(matches!(
+        execute(&mut session, "expect program tone 1000 ~ -6 within 0.1"),
+        Ok(Some(Report::Check { passed: true, .. }))
+    ));
+}

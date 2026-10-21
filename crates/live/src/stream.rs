@@ -1,8 +1,11 @@
 use crate::clock;
+use crate::driver::HANDBACK_TIMEOUT;
 use cpal::traits::{DeviceTrait, StreamTrait};
 use mixer_engine::{Reader, RetimeSpec, Retimer, StatusHandle, Writer};
-use rtrb::RingBuffer;
-use std::time::Duration;
+use rtrb::{Consumer, RingBuffer};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 pub(crate) const SCRATCH_FRAMES: usize = 4096;
 const RETIME_BLOCK: usize = 64;
@@ -14,6 +17,22 @@ pub(crate) struct Listening {
 pub(crate) struct Playing {
     _stream: cpal::Stream,
     pub status: StatusHandle,
+    leave: Arc<AtomicBool>,
+    departure: Consumer<Retimer>,
+}
+
+impl Playing {
+    pub fn stop(mut self) -> Option<Reader> {
+        self.leave.store(true, Ordering::Release);
+        let deadline = Instant::now() + HANDBACK_TIMEOUT;
+        while Instant::now() < deadline {
+            if let Ok(retimer) = self.departure.pop() {
+                return Some(retimer.into_reader());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        None
+    }
 }
 
 pub(crate) fn input_config(device: &cpal::Device) -> Result<(u32, usize), String> {
@@ -99,6 +118,9 @@ pub(crate) fn play(
     // Claude: the retimer reaches the callback through a queue so that a stream which
     // fails to build hands it back, and the bus can still be played elsewhere.
     let (mut handoff, mut arrival) = RingBuffer::<Retimer>::new(1);
+    let (mut handback, departure) = RingBuffer::<Retimer>::new(1);
+    let leave = Arc::new(AtomicBool::new(false));
+    let leaving = Arc::clone(&leave);
     let mut retimer_in_callback: Option<Retimer> = None;
     let mut stereo = vec![0.0f32; SCRATCH_FRAMES * 2];
     let reported = name.clone();
@@ -111,6 +133,13 @@ pub(crate) fn play(
         move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
             if retimer_in_callback.is_none() {
                 retimer_in_callback = arrival.pop().ok();
+            }
+            if leaving.load(Ordering::Acquire) {
+                if let Some(retimer) = retimer_in_callback.take() {
+                    let _ = handback.push(retimer);
+                }
+                data.fill(0.0);
+                return;
             }
             let Some(retimer) = &mut retimer_in_callback else {
                 data.fill(0.0);
@@ -153,6 +182,8 @@ pub(crate) fn play(
     Ok(Playing {
         _stream: stream,
         status,
+        leave,
+        departure,
     })
 }
 

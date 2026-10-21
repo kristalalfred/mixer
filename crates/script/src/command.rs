@@ -43,6 +43,7 @@ pub enum Command {
         change: SourceChange,
     },
     Play(PlayDecl),
+    Stop(String),
     Run(Duration),
     Record {
         output: String,

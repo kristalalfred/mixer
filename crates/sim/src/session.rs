@@ -96,6 +96,10 @@ impl Session {
                 }
             }
             Command::Play(decl) => self.mixer()?.play(decl)?,
+            Command::Stop(output) => {
+                let recording = self.mixer()?.stop(output)?;
+                self.finished.extend(recording);
+            }
             Command::Run(length) => self.mixer()?.run(*length),
             Command::Record { output, path } => {
                 let replaced = self.mixer()?.capture(output)?.record(path.clone());
@@ -229,6 +233,17 @@ impl Mixer {
         };
         self.captures.insert(name.to_string(), capture);
         outcome
+    }
+
+    // Claude: a recording follows the device's rate, so it ends with the device.
+    fn stop(&mut self, name: &str) -> Result<Option<Recording>> {
+        if !self.capture(name)?.is_played() {
+            return error(format!("{name} is not playing"));
+        }
+        let capture = self.captures.remove(name).expect("checked above");
+        let (capture, recording) = capture.stop();
+        self.captures.insert(name.to_string(), capture);
+        Ok(recording)
     }
 
     fn run(&mut self, length: Duration) {

@@ -113,6 +113,7 @@ fn parse_words(words: &[&str]) -> Result<Command> {
             },
         },
         ["play", output, rest @ ..] => Command::Play(play(output, rest)?),
+        ["stop", output] => Command::Stop(output.to_string()),
         ["run", length] => Command::Run(duration(length)?),
         ["record", output, path] => Command::Record {
             output: output.to_string(),

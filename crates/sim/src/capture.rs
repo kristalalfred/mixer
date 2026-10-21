@@ -79,6 +79,21 @@ impl Capture {
         }
     }
 
+    pub fn stop(self) -> (Self, Option<Recording>) {
+        let Source::Played { retimer, .. } = self.source else {
+            return (self, None);
+        };
+        let reader = retimer.into_reader();
+        let capture = Self {
+            rate: reader.rate(),
+            source: Source::Direct(reader),
+            block: vec![0.0; 1024],
+            window: Vec::new(),
+            recording: None,
+        };
+        (capture, self.recording)
+    }
+
     pub fn is_played(&self) -> bool {
         matches!(self.source, Source::Played { .. })
     }
