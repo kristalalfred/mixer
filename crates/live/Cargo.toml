@@ -12,6 +12,9 @@ mixer-engine.workspace = true
 mixer-script.workspace = true
 mixer-signal.workspace = true
 rtrb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 mach2.workspace = true
+objc2-core-audio.workspace = true

@@ -97,6 +97,7 @@ pub enum Signal {
     Wav(PathBuf),
     Silence,
     Device(String),
+    App(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

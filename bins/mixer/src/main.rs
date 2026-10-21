@@ -10,11 +10,11 @@ const USAGE: &str = "\
 usage: mixer <script>          simulate a script
        mixer -                 simulate commands from stdin
        mixer live [<script>]   run a script on this machine's audio devices, then read commands
-       mixer devices           list audio devices
+       mixer devices           list audio devices and the apps playing now
 
 engine [rate <hz>] [block <frames>] [channels <n>] [buses <n>] [period <time>] [clock <device>]
 channel <name> mono|stereo <source> [rate <hz>] [drift <ppm>] [latency <time>] [packet <time>]
-        source: tone <hz> <dbfs> | wav <path> | silence | device <device>
+        source: tone <hz> <dbfs> | wav <path> | silence | device <device> | app <app>
 aux <name>
 mixminus <channel> [<name>]
 remove <name>
@@ -44,7 +44,8 @@ Outputs are program, auxes and mix-minus buses. Window metrics cover the last ru
 The simulator plays outputs on simulated devices and has no device sources or clock;
 rms, tone and record need the simulator. Live, the engine runs on the clock device,
 the default output unless given, and play without a device uses the default output.
-Devices are named in full or by a unique part, quoted when the name has spaces.";
+Devices and apps are named in full or by a unique part, quoted when the name has spaces.
+An app plays into the mixer through Spaghetti and is silent elsewhere while it is a channel.";
 
 #[derive(Default)]
 struct Tally {
@@ -64,6 +65,10 @@ fn main() -> ExitCode {
         [command] if command == "devices" => match mixer_live::list_devices() {
             Ok(text) => {
                 print!("{text}");
+                match mixer_live::playing_apps() {
+                    Ok(apps) => println!("apps playing:\n    {}", apps.join("\n    ")),
+                    Err(error) => println!("apps playing: {error}"),
+                }
                 ExitCode::SUCCESS
             }
             Err(error) => {

@@ -164,9 +164,10 @@ fn channel(name: &str, layout: &str, words: &[&str]) -> Result<ChannelDecl> {
         ["wav", path, rest @ ..] => (Signal::Wav(PathBuf::from(path)), rest),
         ["silence", rest @ ..] => (Signal::Silence, rest),
         ["device", device, rest @ ..] => (Signal::Device(device.to_string()), rest),
+        ["app", app, rest @ ..] => (Signal::App(app.to_string()), rest),
         _ => {
             return error(
-                "expected `tone <hz> <dbfs>`, `wav <path>`, `silence` or `device <name>`",
+                "expected `tone <hz> <dbfs>`, `wav <path>`, `silence`, `device <name>` or `app <name>`",
             );
         }
     };
@@ -379,6 +380,10 @@ mod tests {
             panic!("not a channel");
         };
         assert_eq!(decl.signal, Signal::Device("MacBook Pro Microphone".into()));
+        let Command::Channel(decl) = parse(r#"channel music stereo app "Spotify""#) else {
+            panic!("not a channel");
+        };
+        assert_eq!(decl.signal, Signal::App("Spotify".into()));
         let Command::Engine(settings) = parse(r#"engine clock "MacBook Pro Speakers" rate 48000"#)
         else {
             panic!("not engine settings");

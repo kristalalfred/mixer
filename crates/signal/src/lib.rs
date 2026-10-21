@@ -24,7 +24,7 @@ pub fn from_decl(decl: &ChannelDecl, engine_rate: u32) -> Result<(Signal, u32), 
         mixer_script::Signal::Wav(_) if decl.rate.is_some() => {
             return Err("a wav source plays at the file's own rate".to_string());
         }
-        mixer_script::Signal::Device(device) => {
+        mixer_script::Signal::Device(device) | mixer_script::Signal::App(device) => {
             return Err(format!(
                 "{} plays from {device}, not a generator",
                 decl.name

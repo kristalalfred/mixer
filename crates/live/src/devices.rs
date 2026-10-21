@@ -46,6 +46,35 @@ pub(crate) fn find(
     }
 }
 
+pub(crate) fn find_by_uid(
+    host: &cpal::Host,
+    uid: &str,
+    direction: Direction,
+    patience: std::time::Duration,
+) -> Result<cpal::Device, String> {
+    let deadline = std::time::Instant::now() + patience;
+    loop {
+        let found = all(host, direction)?
+            .into_iter()
+            .map(|(_, device)| device)
+            .find(|device| device.id().is_ok_and(|id| id.id() == uid));
+        if let Some(device) = found {
+            return Ok(device);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("the {direction} {uid} never appeared"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+pub(crate) fn names(host: &cpal::Host, direction: Direction) -> Result<Vec<String>, String> {
+    Ok(all(host, direction)?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect())
+}
+
 pub(crate) fn name(device: &cpal::Device) -> String {
     device
         .description()

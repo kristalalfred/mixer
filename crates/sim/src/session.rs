@@ -178,7 +178,9 @@ impl Mixer {
 
     fn add_channel(&mut self, decl: &ChannelDecl) -> Result<()> {
         self.desk.claim(&decl.name)?;
-        if let mixer_script::Signal::Device(device) = &decl.signal {
+        if let mixer_script::Signal::Device(device) | mixer_script::Signal::App(device) =
+            &decl.signal
+        {
             return error(format!(
                 "the simulator has no devices, so {} cannot play from \"{device}\"",
                 decl.name

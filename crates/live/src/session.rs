@@ -2,9 +2,11 @@ use crate::clock;
 use crate::devices::{self, Direction};
 use crate::driver::Driver;
 use crate::generator::Generator;
+use crate::processes;
+use crate::spaghetti::{self, AppLink};
 use crate::stream::{self, Listening, Playing};
-use mixer_desk::{Desk, DeskError, PROGRAM, Report, Result, error};
-use mixer_engine::{ChannelSpec, Reader};
+use mixer_desk::{BusSettings, ChannelSettings, Desk, DeskError, PROGRAM, Report, Result, error};
+use mixer_engine::{ChannelSpec, Loudness, Reader, RetimeStatus};
 use mixer_script::{
     ChannelDecl, Command, EngineSettings, Expectation, Layout, Metric, PlayDecl, Signal,
     SourceChange,
@@ -16,6 +18,32 @@ use std::time::{Duration, Instant};
 
 const DEVICE_LATENCY: Duration = Duration::from_millis(30);
 const GENERATOR_LATENCY: Duration = Duration::from_millis(50);
+const APP_DEVICE_PATIENCE: Duration = Duration::from_secs(5);
+const SPAGHETTI_DAEMON: &str = "spaghettid";
+
+pub struct View {
+    pub clock: String,
+    pub rate: u32,
+    pub channels: Vec<ChannelView>,
+    pub outputs: Vec<OutputView>,
+    pub loudness: Loudness,
+}
+
+pub struct ChannelView {
+    pub name: String,
+    pub source: String,
+    pub settings: ChannelSettings,
+    pub peak_dbfs: [f32; 2],
+    pub input: RetimeStatus,
+}
+
+pub struct OutputView {
+    pub name: String,
+    pub settings: BusSettings,
+    pub peak_dbfs: [f32; 2],
+    pub device: Option<String>,
+    pub retime: Option<RetimeStatus>,
+}
 
 #[derive(Default)]
 pub struct LiveSession {
@@ -37,8 +65,18 @@ struct Live {
 }
 
 enum Source {
-    Device { _stream: Listening, device: String },
-    Generated,
+    Device {
+        _stream: Listening,
+        device: String,
+    },
+    App {
+        _stream: Listening,
+        _link: AppLink,
+        app: String,
+    },
+    Generated {
+        label: String,
+    },
 }
 
 enum Output {
@@ -117,6 +155,23 @@ impl LiveSession {
         self.live = None;
     }
 
+    pub fn view(&mut self) -> Result<View> {
+        self.live()?.view()
+    }
+
+    pub fn playing_apps(&mut self) -> Result<Vec<String>> {
+        self.live()?.playing_apps()
+    }
+
+    pub fn devices(&mut self, inputs: bool) -> Result<Vec<String>> {
+        let direction = if inputs {
+            Direction::Input
+        } else {
+            Direction::Output
+        };
+        Ok(devices::names(&self.live()?.host, direction)?)
+    }
+
     fn live(&mut self) -> Result<&mut Live> {
         if self.live.is_none() {
             self.live = Some(Live::start(&self.settings)?);
@@ -157,49 +212,83 @@ impl Live {
 
     fn add_channel(&mut self, decl: &ChannelDecl) -> Result<()> {
         self.desk.claim(&decl.name)?;
-        let layout = match decl.layout {
-            Layout::Mono => mixer_engine::Layout::Mono,
-            Layout::Stereo => mixer_engine::Layout::Stereo,
+        let source = match &decl.signal {
+            Signal::Device(wanted) => {
+                only_generators_drift(decl)?;
+                let device = devices::find(&self.host, Some(wanted), Direction::Input)?;
+                Source::Device {
+                    _stream: self.listen(decl, &device)?,
+                    device: devices::name(&device),
+                }
+            }
+            Signal::App(wanted) => {
+                only_generators_drift(decl)?;
+                let (app, pids) = find_app(wanted)?;
+                let mut link = AppLink::create_device(&format!("Mixer {}", decl.name))?;
+                for pid in pids {
+                    link.connect(pid)?;
+                }
+                let device = devices::find_by_uid(
+                    &self.host,
+                    &link.device_uid,
+                    Direction::Input,
+                    APP_DEVICE_PATIENCE,
+                )?;
+                Source::App {
+                    _stream: self.listen(decl, &device)?,
+                    _link: link,
+                    app,
+                }
+            }
+            Signal::Tone { .. } | Signal::Wav(_) | Signal::Silence => {
+                let (signal, rate) = mixer_signal::from_decl(decl, self.rate)?;
+                let mut spec = ChannelSpec::new(layout(decl), rate);
+                spec.latency = decl.latency.unwrap_or(GENERATOR_LATENCY);
+                let writer = self.desk.add_channel(&decl.name, spec)?;
+                let now = clock::now().as_secs_f64();
+                let feed = Feed::new(writer, signal, decl.drift_ppm, decl.packet, now);
+                self.generator.add(&decl.name, feed);
+                Source::Generated {
+                    label: generator_label(&decl.signal),
+                }
+            }
         };
-        if let Signal::Device(wanted) = &decl.signal {
-            if decl.rate.is_some() || decl.drift_ppm != 0.0 || decl.packet.is_some() {
-                return error("rate, drift and packet only apply to generated sources");
+        self.sources.insert(decl.name.clone(), source);
+        Ok(())
+    }
+
+    fn listen(&mut self, decl: &ChannelDecl, device: &cpal::Device) -> Result<Listening> {
+        let (rate, device_channels) = stream::input_config(device)?;
+        let mut spec = ChannelSpec::new(layout(decl), rate);
+        spec.latency = decl.latency.unwrap_or(DEVICE_LATENCY);
+        let writer = self.desk.add_channel(&decl.name, spec)?;
+        match stream::listen(device, writer, device_channels) {
+            Ok(listening) => Ok(listening),
+            Err(cause) => {
+                self.desk.remove(&decl.name)?;
+                error(cause)
             }
-            let device = devices::find(&self.host, Some(wanted), Direction::Input)?;
-            let (rate, device_channels) = stream::input_config(&device)?;
-            let mut spec = ChannelSpec::new(layout, rate);
-            spec.latency = decl.latency.unwrap_or(DEVICE_LATENCY);
-            let writer = self.desk.add_channel(&decl.name, spec)?;
-            match stream::listen(&device, writer, device_channels) {
-                Ok(listening) => {
-                    let source = Source::Device {
-                        _stream: listening,
-                        device: devices::name(&device),
-                    };
-                    self.sources.insert(decl.name.clone(), source);
-                    Ok(())
-                }
-                Err(cause) => {
-                    self.desk.remove(&decl.name)?;
-                    error(cause)
-                }
-            }
-        } else {
-            let (signal, rate) = mixer_signal::from_decl(decl, self.rate)?;
-            let mut spec = ChannelSpec::new(layout, rate);
-            spec.latency = decl.latency.unwrap_or(GENERATOR_LATENCY);
-            let writer = self.desk.add_channel(&decl.name, spec)?;
-            let now = clock::now().as_secs_f64();
-            let feed = Feed::new(writer, signal, decl.drift_ppm, decl.packet, now);
-            self.generator.add(&decl.name, feed);
-            self.sources.insert(decl.name.clone(), Source::Generated);
-            Ok(())
         }
+    }
+
+    fn playing_apps(&self) -> Result<Vec<String>> {
+        let attached: Vec<&str> = self
+            .sources
+            .values()
+            .filter_map(|source| match source {
+                Source::App { app, .. } => Some(app.as_str()),
+                _ => None,
+            })
+            .collect();
+        Ok(playing_apps()?
+            .into_iter()
+            .filter(|name| !attached.contains(&name.as_str()))
+            .collect())
     }
 
     fn remove(&mut self, name: &str) -> Result<()> {
         let outputs = self.desk.remove(name)?;
-        if let Some(Source::Generated) = self.sources.remove(name) {
+        if let Some(Source::Generated { .. }) = self.sources.remove(name) {
             self.generator.remove(name);
         }
         for output in outputs {
@@ -213,10 +302,10 @@ impl Live {
     fn change_source(&mut self, channel: &str, change: &SourceChange) -> Result<()> {
         match self.sources.get(channel) {
             None => error(format!("no channel named {channel}")),
-            Some(Source::Device { device, .. }) => {
-                error(format!("{channel} plays from {device}, not a generator"))
+            Some(Source::Device { device: from, .. } | Source::App { app: from, .. }) => {
+                error(format!("{channel} plays from {from}, not a generator"))
             }
-            Some(Source::Generated) => {
+            Some(Source::Generated { .. }) => {
                 self.generator.with(channel, |feed| match change {
                     SourceChange::Stop => feed.stop(),
                     SourceChange::Start => feed.start(),
@@ -316,6 +405,46 @@ impl Live {
         }
     }
 
+    fn view(&mut self) -> Result<View> {
+        let mut channels = Vec::new();
+        for name in self.desk.channel_names() {
+            channels.push(ChannelView {
+                source: self
+                    .sources
+                    .get(&name)
+                    .map_or_else(String::new, |source| source.label().to_string()),
+                settings: self.desk.channel_settings(&name)?,
+                peak_dbfs: self.desk.channel_peak_dbfs(&name)?,
+                input: self.desk.input_status(&name)?,
+                name,
+            });
+        }
+        let mut outputs = Vec::new();
+        for name in self.desk.output_names() {
+            let (device, retime) = match self.outputs.get(&name) {
+                Some(Output::Clock(_)) => (Some(self.driver.name().to_string()), None),
+                Some(Output::Device { playing, device }) => {
+                    (Some(device.clone()), Some(playing.status.status()))
+                }
+                _ => (None, None),
+            };
+            outputs.push(OutputView {
+                settings: self.desk.output_settings(&name)?,
+                peak_dbfs: self.desk.output_peak_dbfs(&name)?,
+                device,
+                retime,
+                name,
+            });
+        }
+        Ok(View {
+            clock: self.driver.name().to_string(),
+            rate: self.rate,
+            channels,
+            outputs,
+            loudness: self.desk.loudness(),
+        })
+    }
+
     fn meter(&mut self, name: Option<&str>) -> Result<String> {
         let mut text = format!(
             "t={:.3} s  clock {} at {} Hz",
@@ -331,8 +460,8 @@ impl Live {
         };
         for name in channels {
             let _ = write!(text, "\n{}", self.desk.channel_line(&name)?);
-            if let Some(Source::Device { device, .. }) = self.sources.get(&name) {
-                let _ = write!(text, "  from {device}");
+            if let Some(source) = self.sources.get(&name) {
+                let _ = write!(text, "  from {}", source.label());
             }
         }
         for name in outputs {
@@ -362,4 +491,91 @@ impl Live {
         }
         Ok(text)
     }
+}
+
+impl Source {
+    fn label(&self) -> &str {
+        match self {
+            Source::Device { device, .. } => device,
+            Source::App { app, .. } => app,
+            Source::Generated { label } => label,
+        }
+    }
+}
+
+fn layout(decl: &ChannelDecl) -> mixer_engine::Layout {
+    match decl.layout {
+        Layout::Mono => mixer_engine::Layout::Mono,
+        Layout::Stereo => mixer_engine::Layout::Stereo,
+    }
+}
+
+fn only_generators_drift(decl: &ChannelDecl) -> Result<()> {
+    if decl.rate.is_some() || decl.drift_ppm != 0.0 || decl.packet.is_some() {
+        return error("rate, drift and packet only apply to generated sources");
+    }
+    Ok(())
+}
+
+fn generator_label(signal: &Signal) -> String {
+    match signal {
+        Signal::Tone { hz, .. } => format!("{hz} Hz"),
+        Signal::Wav(path) => path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+        _ => "silence".to_string(),
+    }
+}
+
+// Claude: an app often plays from several processes with the same name, such as a
+// browser's helpers, so every one that is playing gets tapped into the strip.
+fn find_app(wanted: &str) -> Result<(String, Vec<u32>)> {
+    let mut apps = spaghetti::apps()?;
+    apps.retain(|app| app.pid != std::process::id());
+    let mut names: Vec<&str> = apps.iter().map(|app| app.name.as_str()).collect();
+    names.sort();
+    names.dedup();
+    let lowered = wanted.to_lowercase();
+    let matching: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| name.to_lowercase().contains(&lowered))
+        .collect();
+    let name = match (names.contains(&wanted), matching.as_slice()) {
+        (true, _) => wanted,
+        (false, [name]) => name,
+        (false, []) => return error(format!("no app called \"{wanted}\" is known to Spaghetti")),
+        (false, several) => {
+            return error(format!("\"{wanted}\" matches {}", several.join(", ")));
+        }
+    };
+    let pids: Vec<u32> = apps
+        .iter()
+        .filter(|app| app.name == name)
+        .map(|app| app.pid)
+        .collect();
+    let playing = processes::playing_pids();
+    let sounding: Vec<u32> = pids
+        .iter()
+        .copied()
+        .filter(|pid| playing.contains(pid))
+        .collect();
+    Ok((
+        name.to_string(),
+        if sounding.is_empty() { pids } else { sounding },
+    ))
+}
+
+pub fn playing_apps() -> Result<Vec<String>> {
+    let playing = processes::playing_pids();
+    let mut names: Vec<String> = spaghetti::apps()?
+        .into_iter()
+        .filter(|app| playing.contains(&app.pid) && app.pid != std::process::id())
+        .map(|app| app.name)
+        .filter(|name| name != SPAGHETTI_DAEMON)
+        .collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
 }
