@@ -60,6 +60,7 @@ pub struct EngineSettings {
     pub channels: Option<usize>,
     pub buses: Option<usize>,
     pub period: Option<Duration>,
+    pub clock: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +95,7 @@ pub enum Signal {
     Tone { hz: f64, dbfs: f32 },
     Wav(PathBuf),
     Silence,
+    Device(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

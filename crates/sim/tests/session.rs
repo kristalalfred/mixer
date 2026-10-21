@@ -155,3 +155,24 @@ fn played_recordings_keep_the_device_rate() {
     assert_eq!(reader.duration(), 44_100);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn devices_are_refused_with_a_reason() {
+    let mut session = Session::new();
+    assert_eq!(
+        execute(&mut session, r#"engine clock "MacBook Pro Speakers""#),
+        Err(
+            "the simulator has no devices, so it cannot clock from \"MacBook Pro Speakers\"".into()
+        )
+    );
+    assert_eq!(
+        execute(
+            &mut session,
+            r#"channel mic mono device "MacBook Pro Microphone""#
+        ),
+        Err(
+            "the simulator has no devices, so mic cannot play from \"MacBook Pro Microphone\""
+                .into()
+        )
+    );
+}

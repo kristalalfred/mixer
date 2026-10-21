@@ -1,0 +1,14 @@
+# Mix a microphone, music and a call on this Mac. Create the virtual devices first:
+#   spaghetti devices create Call
+#   spaghetti devices create "Call Return"
+# Then set the call app's speaker to Call and its microphone to Call Return, play
+# music to Spaghetti, and listen on the default output. The other side of the call
+# hears you and the music, but not themselves.
+channel mic mono device default
+channel music stereo device "Spaghetti"
+channel call stereo device "Call"
+mixminus call
+fader music -12
+play program
+play minus-call "Call Return"
+meter

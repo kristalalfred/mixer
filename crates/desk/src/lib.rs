@@ -328,6 +328,7 @@ pub fn merge(settings: &mut EngineSettings, update: &EngineSettings) {
     settings.channels = update.channels.or(settings.channels);
     settings.buses = update.buses.or(settings.buses);
     settings.period = update.period.or(settings.period);
+    settings.clock = update.clock.clone().or(settings.clock.take());
 }
 
 pub fn engine_config(settings: &EngineSettings) -> EngineConfig {

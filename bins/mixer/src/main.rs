@@ -1,17 +1,20 @@
-use mixer_desk::Report;
-use mixer_script::parse_line;
+use mixer_desk::{DeskError, Report};
+use mixer_live::LiveSession;
+use mixer_script::{Command, parse_line};
 use mixer_sim::Session;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: mixer <script>    run a script
-       mixer -           read commands from stdin
+usage: mixer <script>          simulate a script
+       mixer -                 simulate commands from stdin
+       mixer live [<script>]   run a script on this machine's audio devices, then read commands
+       mixer devices           list audio devices
 
-engine [rate <hz>] [block <frames>] [channels <n>] [buses <n>] [period <time>]
+engine [rate <hz>] [block <frames>] [channels <n>] [buses <n>] [period <time>] [clock <device>]
 channel <name> mono|stereo <source> [rate <hz>] [drift <ppm>] [latency <time>] [packet <time>]
-        source: tone <hz> <dbfs> | wav <path> | silence
+        source: tone <hz> <dbfs> | wav <path> | silence | device <device>
 aux <name>
 mixminus <channel> [<name>]
 remove <name>
@@ -22,6 +25,7 @@ pan <channel> <-1..1>
 program <channel> on|off
 send <channel> <aux> <db> pre|post
 source <channel> stop | start | drift <ppm> | burst <time>
+play <output> [<device>] [latency <time>]
 play <output> [rate <hz>] [drift <ppm>] [period <time>] [latency <time>]
 run <time>
 record <output> <path>
@@ -35,46 +39,66 @@ expect <name>[.left|.right] <metric> ~ <value> within <tolerance>
 echo <text>
 
 Times take a unit (2s, 250ms). Levels in dB accept -inf.
-Outputs are program, auxes and mix-minus buses. Window metrics cover the last run.";
+Outputs are program, auxes and mix-minus buses. Window metrics cover the last run.
+The simulator plays outputs on simulated devices and has no device sources or clock;
+rms, tone and record need the simulator. Live, the engine runs on the clock device,
+the default output unless given, and play without a device uses the default output.
+Devices are named in full or by a unique part, quoted when the name has spaces.";
 
+#[derive(Default)]
 struct Tally {
     passed: usize,
     failed: usize,
 }
 
+type Execute<'a> = dyn FnMut(&Command) -> Result<Option<Report>, DeskError> + 'a;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let source = match args.as_slice() {
+    match args.as_slice() {
         [flag] if flag == "-h" || flag == "--help" => {
             println!("{USAGE}");
-            return ExitCode::SUCCESS;
+            ExitCode::SUCCESS
         }
-        [source] => source.clone(),
+        [command] if command == "devices" => match mixer_live::list_devices() {
+            Ok(text) => {
+                print!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::from(2)
+            }
+        },
+        [command, script @ ..] if command == "live" && script.len() <= 1 => live(script.first()),
+        [source] => simulate(source),
         _ => {
             eprintln!("{USAGE}");
-            return ExitCode::from(2);
+            ExitCode::from(2)
         }
-    };
+    }
+}
 
+fn simulate(source: &str) -> ExitCode {
     let interactive = source == "-" && io::stdin().is_terminal();
     let input: Box<dyn BufRead> = if source == "-" {
         Box::new(io::stdin().lock())
     } else {
-        match File::open(&source) {
-            Ok(file) => Box::new(BufReader::new(file)),
-            Err(error) => {
-                eprintln!("error: {source}: {error}");
-                return ExitCode::from(2);
-            }
+        match open(source) {
+            Some(input) => input,
+            None => return ExitCode::from(2),
         }
     };
 
     let mut session = Session::new();
-    let mut tally = Tally {
-        passed: 0,
-        failed: 0,
-    };
-    let aborted = run(&mut session, input, &source, interactive, &mut tally);
+    let mut tally = Tally::default();
+    let aborted = run(
+        &mut |command| session.execute(command),
+        input,
+        source,
+        interactive,
+        &mut tally,
+    );
 
     match session.finish() {
         Ok(paths) => paths
@@ -85,6 +109,40 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    conclude(&tally, aborted)
+}
+
+fn live(script: Option<&String>) -> ExitCode {
+    let mut session = LiveSession::new();
+    let mut tally = Tally::default();
+    let mut execute = |command: &Command| session.execute(command);
+    let mut aborted = false;
+    if let Some(script) = script {
+        let Some(input) = open(script) else {
+            return ExitCode::from(2);
+        };
+        aborted = run(&mut execute, input, script, false, &mut tally);
+    }
+    if !aborted {
+        let interactive = io::stdin().is_terminal();
+        let input = Box::new(io::stdin().lock());
+        aborted = run(&mut execute, input, "stdin", interactive, &mut tally);
+    }
+    session.finish();
+    conclude(&tally, aborted)
+}
+
+fn open(path: &str) -> Option<Box<dyn BufRead>> {
+    match File::open(path) {
+        Ok(file) => Some(Box::new(BufReader::new(file))),
+        Err(error) => {
+            eprintln!("error: {path}: {error}");
+            None
+        }
+    }
+}
+
+fn conclude(tally: &Tally, aborted: bool) -> ExitCode {
     if tally.passed + tally.failed > 0 {
         println!("{} passed, {} failed", tally.passed, tally.failed);
     }
@@ -98,8 +156,8 @@ fn main() -> ExitCode {
 }
 
 fn run(
-    session: &mut Session,
-    input: Box<dyn BufRead>,
+    execute: &mut Execute,
+    input: Box<dyn BufRead + '_>,
     source: &str,
     interactive: bool,
     tally: &mut Tally,
@@ -116,7 +174,7 @@ fn run(
         let outcome = parse_line(&line)
             .map_err(|error| error.to_string())
             .and_then(|command| match command {
-                Some(command) => session.execute(&command).map_err(|error| error.to_string()),
+                Some(command) => execute(&command).map_err(|error| error.to_string()),
                 None => Ok(None),
             });
         match outcome {

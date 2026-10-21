@@ -1,0 +1,340 @@
+use crate::clock;
+use crate::devices::{self, Direction};
+use crate::driver::Driver;
+use crate::generator::Generator;
+use crate::stream::{self, Listening, Playing};
+use mixer_desk::{Desk, DeskError, PROGRAM, Report, Result, error};
+use mixer_engine::{ChannelSpec, Reader};
+use mixer_script::{
+    ChannelDecl, Command, EngineSettings, Expectation, Layout, Metric, PlayDecl, Signal,
+    SourceChange,
+};
+use mixer_signal::Feed;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+const DEVICE_LATENCY: Duration = Duration::from_millis(30);
+const GENERATOR_LATENCY: Duration = Duration::from_millis(50);
+
+#[derive(Default)]
+pub struct LiveSession {
+    settings: EngineSettings,
+    live: Option<Live>,
+}
+
+// Claude: fields drop in order, and the streams have to stop before the desk does,
+// because the engine still hands retired channels back to it until then.
+struct Live {
+    driver: Driver,
+    generator: Generator,
+    sources: BTreeMap<String, Source>,
+    outputs: BTreeMap<String, Output>,
+    desk: Desk,
+    host: cpal::Host,
+    rate: u32,
+    started: Instant,
+}
+
+enum Source {
+    Device { _stream: Listening, device: String },
+    Generated,
+}
+
+enum Output {
+    Idle(Reader),
+    Clock(u64),
+    Device { playing: Playing, device: String },
+}
+
+impl LiveSession {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn execute(&mut self, command: &Command) -> Result<Option<Report>> {
+        match command {
+            Command::Engine(settings) => {
+                if self.live.is_some() {
+                    return error("`engine` has to come before anything else");
+                }
+                mixer_desk::merge(&mut self.settings, settings);
+            }
+            Command::Echo(text) => return Ok(Some(Report::Text(text.clone()))),
+            Command::Channel(decl) => self.live()?.add_channel(decl)?,
+            Command::Aux(name) => {
+                let live = self.live()?;
+                let reader = live.desk.add_aux(name)?;
+                live.outputs.insert(name.clone(), Output::Idle(reader));
+            }
+            Command::MixMinus { channel, name } => {
+                let live = self.live()?;
+                let reader = live.desk.add_mix_minus(channel, name)?;
+                live.outputs.insert(name.clone(), Output::Idle(reader));
+            }
+            Command::Remove(name) => self.live()?.remove(name)?,
+            Command::Trim { channel, db } => self.live()?.desk.trim(channel, *db)?,
+            Command::Fader { target, db } => self.live()?.desk.fader(target, *db)?,
+            Command::Mute { target, muted } => self.live()?.desk.mute(target, *muted)?,
+            Command::Pan { channel, pan } => self.live()?.desk.pan(channel, *pan)?,
+            Command::Program { channel, assigned } => {
+                self.live()?.desk.program(channel, *assigned)?
+            }
+            Command::Send {
+                channel,
+                aux,
+                db,
+                tap,
+            } => self.live()?.desk.send(channel, aux, *db, *tap)?,
+            Command::Source { channel, change } => self.live()?.change_source(channel, change)?,
+            Command::Play(decl) => self.live()?.play(decl)?,
+            Command::Run(length) => {
+                self.live()?;
+                std::thread::sleep(*length);
+            }
+            Command::Record { .. } => return error("recording only works in the simulator"),
+            Command::Meter(name) => {
+                return self
+                    .live()?
+                    .meter(name.as_deref())
+                    .map(|text| Some(Report::Text(text)));
+            }
+            Command::Expect(expectation) => {
+                let live = self.live()?;
+                let actual = match live.desk.measure(expectation)? {
+                    Some(actual) => actual,
+                    None => live.measure(expectation)?,
+                };
+                return Ok(Some(mixer_desk::check(expectation, actual)));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn finish(&mut self) {
+        self.live = None;
+    }
+
+    fn live(&mut self) -> Result<&mut Live> {
+        if self.live.is_none() {
+            self.live = Some(Live::start(&self.settings)?);
+        }
+        Ok(self.live.as_mut().expect("started above"))
+    }
+}
+
+impl Live {
+    fn start(settings: &EngineSettings) -> Result<Self> {
+        let host = cpal::default_host();
+        let clock = devices::find(&host, settings.clock.as_deref(), Direction::Output)?;
+        let rate = match settings.rate {
+            Some(rate) => rate,
+            None => {
+                use cpal::traits::DeviceTrait;
+                clock
+                    .default_output_config()
+                    .map_err(|cause| DeskError::from(cause.to_string()))?
+                    .sample_rate()
+            }
+        };
+        let mut config = mixer_desk::engine_config(settings);
+        config.sample_rate = rate;
+        let (engine, control, program) = mixer_engine::new(config)?;
+        let driver = Driver::start(&clock, engine, rate, settings.period)?;
+        Ok(Self {
+            driver,
+            generator: Generator::start(),
+            sources: BTreeMap::new(),
+            outputs: BTreeMap::from([(PROGRAM.to_string(), Output::Idle(program))]),
+            desk: Desk::new(control),
+            host,
+            rate,
+            started: Instant::now(),
+        })
+    }
+
+    fn add_channel(&mut self, decl: &ChannelDecl) -> Result<()> {
+        self.desk.claim(&decl.name)?;
+        let layout = match decl.layout {
+            Layout::Mono => mixer_engine::Layout::Mono,
+            Layout::Stereo => mixer_engine::Layout::Stereo,
+        };
+        if let Signal::Device(wanted) = &decl.signal {
+            if decl.rate.is_some() || decl.drift_ppm != 0.0 || decl.packet.is_some() {
+                return error("rate, drift and packet only apply to generated sources");
+            }
+            let device = devices::find(&self.host, Some(wanted), Direction::Input)?;
+            let (rate, device_channels) = stream::input_config(&device)?;
+            let mut spec = ChannelSpec::new(layout, rate);
+            spec.latency = decl.latency.unwrap_or(DEVICE_LATENCY);
+            let writer = self.desk.add_channel(&decl.name, spec)?;
+            match stream::listen(&device, writer, device_channels) {
+                Ok(listening) => {
+                    let source = Source::Device {
+                        _stream: listening,
+                        device: devices::name(&device),
+                    };
+                    self.sources.insert(decl.name.clone(), source);
+                    Ok(())
+                }
+                Err(cause) => {
+                    self.desk.remove(&decl.name)?;
+                    error(cause)
+                }
+            }
+        } else {
+            let (signal, rate) = mixer_signal::from_decl(decl, self.rate)?;
+            let mut spec = ChannelSpec::new(layout, rate);
+            spec.latency = decl.latency.unwrap_or(GENERATOR_LATENCY);
+            let writer = self.desk.add_channel(&decl.name, spec)?;
+            let now = clock::now().as_secs_f64();
+            let feed = Feed::new(writer, signal, decl.drift_ppm, decl.packet, now);
+            self.generator.add(&decl.name, feed);
+            self.sources.insert(decl.name.clone(), Source::Generated);
+            Ok(())
+        }
+    }
+
+    fn remove(&mut self, name: &str) -> Result<()> {
+        let outputs = self.desk.remove(name)?;
+        if let Some(Source::Generated) = self.sources.remove(name) {
+            self.generator.remove(name);
+        }
+        for output in outputs {
+            if let Some(Output::Clock(id)) = self.outputs.remove(&output) {
+                self.driver.remove(id);
+            }
+        }
+        Ok(())
+    }
+
+    fn change_source(&mut self, channel: &str, change: &SourceChange) -> Result<()> {
+        match self.sources.get(channel) {
+            None => error(format!("no channel named {channel}")),
+            Some(Source::Device { device, .. }) => {
+                error(format!("{channel} plays from {device}, not a generator"))
+            }
+            Some(Source::Generated) => {
+                self.generator.with(channel, |feed| match change {
+                    SourceChange::Stop => feed.stop(),
+                    SourceChange::Start => feed.start(),
+                    SourceChange::Drift(ppm) => feed.set_drift(*ppm),
+                    SourceChange::Burst(length) => feed.burst(*length),
+                });
+                Ok(())
+            }
+        }
+    }
+
+    fn play(&mut self, decl: &PlayDecl) -> Result<()> {
+        if decl.rate.is_some() || decl.drift_ppm != 0.0 || decl.period.is_some() {
+            return error("rate, drift and period only apply to simulated devices");
+        }
+        let name = decl.output.as_str();
+        match self.outputs.get(name) {
+            None => return error(format!("no output named {name}")),
+            Some(Output::Idle(_)) => {}
+            Some(_) => return error(format!("{name} is already playing")),
+        }
+        let device = devices::find(&self.host, decl.device.as_deref(), Direction::Output)?;
+        let Some(Output::Idle(reader)) = self.outputs.remove(name) else {
+            unreachable!("checked above");
+        };
+        let (output, outcome) = if self.driver.is(&device) {
+            match self.driver.add(reader) {
+                Ok(id) => (Output::Clock(id), Ok(())),
+                Err(reader) => (
+                    Output::Idle(reader),
+                    error(format!(
+                        "{} has no room for more outputs",
+                        self.driver.name()
+                    )),
+                ),
+            }
+        } else {
+            let latency = decl.latency.unwrap_or(DEVICE_LATENCY);
+            match stream::play(&device, reader, latency) {
+                Ok(playing) => (
+                    Output::Device {
+                        playing,
+                        device: devices::name(&device),
+                    },
+                    Ok(()),
+                ),
+                Err((reader, cause)) => (Output::Idle(reader), error(cause)),
+            }
+        };
+        self.outputs.insert(name.to_string(), output);
+        outcome
+    }
+
+    fn measure(&mut self, expectation: &Expectation) -> Result<f64> {
+        let target = expectation.target.as_str();
+        let Some(output) = self.outputs.get(target) else {
+            return error(format!("no output named {target}"));
+        };
+        match (expectation.metric, output) {
+            (Metric::Peak, _) => {
+                let peak = self.desk.output_peak_dbfs(target)?;
+                Ok(mixer_desk::pick(expectation.side, peak) as f64)
+            }
+            (Metric::Rms | Metric::Tone(_), _) => error(format!(
+                "{} is only measured in the simulator",
+                expectation.metric
+            )),
+            (metric, Output::Device { playing, .. }) => {
+                Ok(mixer_desk::retime_metric(metric, &playing.status.status()))
+            }
+            (_, Output::Clock(_)) => error(format!(
+                "{target} plays on the clock device, so it is not retimed"
+            )),
+            (_, Output::Idle(_)) => error(format!("{target} is not played on a device")),
+        }
+    }
+
+    fn meter(&mut self, name: Option<&str>) -> Result<String> {
+        let mut text = format!(
+            "t={:.3} s  clock {} at {} Hz",
+            self.started.elapsed().as_secs_f64(),
+            self.driver.name(),
+            self.rate
+        );
+        let (channels, outputs) = match name {
+            Some(name) if self.desk.has_channel(name) => (vec![name.to_string()], Vec::new()),
+            Some(name) if self.outputs.contains_key(name) => (Vec::new(), vec![name.to_string()]),
+            Some(name) => return error(format!("no channel or output named {name}")),
+            None => (self.desk.channel_names(), self.desk.output_names()),
+        };
+        for name in channels {
+            let _ = write!(text, "\n{}", self.desk.channel_line(&name)?);
+            if let Some(Source::Device { device, .. }) = self.sources.get(&name) {
+                let _ = write!(text, "  from {device}");
+            }
+        }
+        for name in outputs {
+            let peak = self.desk.output_peak_dbfs(&name)?;
+            let place = match &self.outputs[&name] {
+                Output::Idle(_) => "not playing".to_string(),
+                Output::Clock(_) => format!("on {}", self.driver.name()),
+                Output::Device { device, .. } => format!("on {device}"),
+            };
+            let _ = write!(
+                text,
+                "\n{name:<14} peak {:>6} dBFS  {place}",
+                mixer_desk::show(peak[0].max(peak[1]) as f64),
+            );
+            if let Output::Device { playing, .. } = &self.outputs[&name] {
+                let _ = write!(
+                    text,
+                    "\n{:<14} played {}",
+                    "",
+                    mixer_desk::retime_line(&playing.status.status())
+                );
+            }
+            if name == PROGRAM {
+                let _ = write!(text, "\n{}", self.desk.loudness_line());
+            }
+        }
+        Ok(text)
+    }
+}

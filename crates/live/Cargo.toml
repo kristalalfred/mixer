@@ -1,0 +1,17 @@
+[package]
+name = "mixer-live"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cpal.workspace = true
+mixer-desk.workspace = true
+mixer-engine.workspace = true
+mixer-script.workspace = true
+mixer-signal.workspace = true
+rtrb.workspace = true
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+mach2.workspace = true

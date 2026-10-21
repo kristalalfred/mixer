@@ -105,7 +105,7 @@ impl Reader {
         retimer::build(self, spec)
     }
 
-    pub(crate) fn skip(&mut self, frames: usize) {
+    pub fn skip(&mut self, frames: usize) {
         if let Ok(chunk) = self.consumer.read_chunk(frames * self.channels) {
             chunk.commit_all();
         }

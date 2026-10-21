@@ -14,9 +14,19 @@ test *filter:
 fmt:
     cargo fmt --all
 
-# Run a mixer script, or `-` to type commands
+# Simulate a mixer script, or `-` to type commands
 run script="scenarios/demo.mix":
     cargo run --quiet --bin mixer -- {{script}}
+
+# Mix on this Mac's audio devices, optionally starting from a script: just live live/desktop.mix
+live *script:
+    cargo run --quiet --release --bin mixer -- live {{script}}
+
+devices:
+    cargo run --quiet --release --bin mixer -- devices
+
+install:
+    cargo install --quiet --locked --path bins/mixer
 
 # Run every scenario and fail if any expectation fails
 scenarios:

@@ -134,9 +134,10 @@ fn engine_settings(words: &[&str]) -> Result<EngineSettings> {
             ["channels", value] => settings.channels = Some(number(value)?),
             ["buses", value] => settings.buses = Some(number(value)?),
             ["period", length] => settings.period = Some(duration(length)?),
+            ["clock", device] => settings.clock = Some(device.to_string()),
             _ => {
                 return error(format!(
-                    "expected `rate`, `block`, `channels`, `buses` or `period` with a value, got `{}`",
+                    "expected `rate`, `block`, `channels`, `buses`, `period` or `clock` with a value, got `{}`",
                     pair.join(" ")
                 ));
             }
@@ -161,7 +162,12 @@ fn channel(name: &str, layout: &str, words: &[&str]) -> Result<ChannelDecl> {
         ),
         ["wav", path, rest @ ..] => (Signal::Wav(PathBuf::from(path)), rest),
         ["silence", rest @ ..] => (Signal::Silence, rest),
-        _ => return error("expected `tone <hz> <dbfs>`, `wav <path>` or `silence`"),
+        ["device", device, rest @ ..] => (Signal::Device(device.to_string()), rest),
+        _ => {
+            return error(
+                "expected `tone <hz> <dbfs>`, `wav <path>`, `silence` or `device <name>`",
+            );
+        }
     };
     let mut decl = ChannelDecl {
         name: name.to_string(),
@@ -363,6 +369,21 @@ mod tests {
             })
         );
         assert!(parse_line(r#"play program "Speakers"#).is_err());
+    }
+
+    #[test]
+    fn reads_device_sources_and_the_engine_clock() {
+        let Command::Channel(decl) = parse(r#"channel mic mono device "MacBook Pro Microphone""#)
+        else {
+            panic!("not a channel");
+        };
+        assert_eq!(decl.signal, Signal::Device("MacBook Pro Microphone".into()));
+        let Command::Engine(settings) = parse(r#"engine clock "MacBook Pro Speakers" rate 48000"#)
+        else {
+            panic!("not engine settings");
+        };
+        assert_eq!(settings.clock.as_deref(), Some("MacBook Pro Speakers"));
+        assert_eq!(settings.rate, Some(48_000));
     }
 
     #[test]

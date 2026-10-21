@@ -11,7 +11,9 @@ pub use control::{ChannelSpec, Control, ControlError};
 pub use engine::Engine;
 pub use ids::{BusId, ChannelId};
 pub use meters::{BusMeter, ChannelMeter, ProgramMeter};
-pub use mixer_bridge::{BridgeError, Reader, RetimeSpec, RetimeStatus, Retimer, Writer};
+pub use mixer_bridge::{
+    BridgeError, Reader, RetimeSpec, RetimeStatus, Retimer, StatusHandle, Writer,
+};
 pub use mixer_meter::Loudness;
 pub use mixer_strip::Layout;
 

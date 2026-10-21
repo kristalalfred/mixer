@@ -16,12 +16,15 @@ mixer-meter = { path = "crates/meter" }
 mixer-engine = { path = "crates/engine" }
 mixer-desk = { path = "crates/desk" }
 mixer-signal = { path = "crates/signal" }
+mixer-live = { path = "crates/live" }
 mixer-script = { path = "crates/script" }
 mixer-sim = { path = "crates/sim" }
 
 assert_no_alloc = "1.1.2"
+cpal = "0.18.2"
 ebur128 = "0.1.10"
 hound = "3.5.1"
+mach2 = "0.6.0"
 rtrb = "0.4.0"
 rubato = "5.0.1"
 triple_buffer = "9.0.0"

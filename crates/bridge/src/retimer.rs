@@ -158,6 +158,10 @@ impl Retimer {
         }
     }
 
+    pub fn into_reader(self) -> Reader {
+        self.reader
+    }
+
     pub fn status_handle(&self) -> StatusHandle {
         StatusHandle(Arc::clone(&self.shared))
     }

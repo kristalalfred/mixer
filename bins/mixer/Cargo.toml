@@ -11,5 +11,6 @@ path = "src/main.rs"
 
 [dependencies]
 mixer-desk.workspace = true
+mixer-live.workspace = true
 mixer-script.workspace = true
 mixer-sim.workspace = true
