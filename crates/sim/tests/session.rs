@@ -1,5 +1,6 @@
+use mixer_desk::Report;
 use mixer_script::parse_line;
-use mixer_sim::{Report, Session};
+use mixer_sim::Session;
 
 fn execute(session: &mut Session, line: &str) -> Result<Option<Report>, String> {
     let command = parse_line(line).map_err(|error| error.to_string())?;

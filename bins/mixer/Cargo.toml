@@ -10,5 +10,6 @@ name = "mixer"
 path = "src/main.rs"
 
 [dependencies]
+mixer-desk.workspace = true
 mixer-script.workspace = true
 mixer-sim.workspace = true

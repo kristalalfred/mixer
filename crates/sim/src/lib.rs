@@ -3,4 +3,4 @@ mod feed;
 mod session;
 mod wav;
 
-pub use session::{Report, Session, SessionError};
+pub use session::Session;

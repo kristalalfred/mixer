@@ -1,5 +1,6 @@
+use mixer_desk::Report;
 use mixer_script::parse_line;
-use mixer_sim::{Report, Session};
+use mixer_sim::Session;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::process::ExitCode;

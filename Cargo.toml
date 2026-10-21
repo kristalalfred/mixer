@@ -14,6 +14,7 @@ mixer-bridge = { path = "crates/bridge" }
 mixer-strip = { path = "crates/strip" }
 mixer-meter = { path = "crates/meter" }
 mixer-engine = { path = "crates/engine" }
+mixer-desk = { path = "crates/desk" }
 mixer-script = { path = "crates/script" }
 mixer-sim = { path = "crates/sim" }
 

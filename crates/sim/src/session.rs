@@ -1,55 +1,18 @@
 use crate::capture::{Capture, Device, Recording};
-use crate::feed::at;
-use crate::feed::{Feed, Signal};
+use crate::feed::{Feed, Signal, at};
 use crate::wav;
-use mixer_engine::{BusId, ChannelId, ChannelSpec, Control, Engine, EngineConfig, RetimeStatus};
+use mixer_desk::{Desk, DeskError, PROGRAM, Report, Result, error};
+use mixer_engine::{ChannelSpec, Engine};
 use mixer_script::{
-    ChannelDecl, Command, EngineSettings, Expectation, Layout, Metric, PlayDecl, Side,
-    SourceChange, Tap,
+    ChannelDecl, Command, EngineSettings, Expectation, Layout, Metric, PlayDecl, Side, SourceChange,
 };
 use std::collections::BTreeMap;
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const PROGRAM: &str = "program";
 const DEVICE_PERIOD: Duration = Duration::from_millis(10);
 const DEVICE_LATENCY: Duration = Duration::from_millis(30);
-
-#[derive(Debug)]
-pub struct SessionError(String);
-
-impl fmt::Display for SessionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for SessionError {}
-
-impl From<mixer_engine::ControlError> for SessionError {
-    fn from(error: mixer_engine::ControlError) -> Self {
-        SessionError(error.to_string())
-    }
-}
-
-impl From<String> for SessionError {
-    fn from(message: String) -> Self {
-        SessionError(message)
-    }
-}
-
-type Result<T> = std::result::Result<T, SessionError>;
-
-fn error<T>(message: impl Into<String>) -> Result<T> {
-    Err(SessionError(message.into()))
-}
-
-#[derive(Debug, PartialEq)]
-pub enum Report {
-    Text(String),
-    Check { passed: bool, text: String },
-}
 
 #[derive(Default)]
 pub struct Session {
@@ -60,31 +23,15 @@ pub struct Session {
 
 struct Mixer {
     engine: Engine,
-    control: Control,
+    desk: Desk,
     rate: u32,
     block: usize,
     period_frames: u64,
     now_frames: u64,
     ticks: u64,
     produced: u64,
-    channels: BTreeMap<String, ChannelState>,
-    outputs: BTreeMap<String, OutputState>,
-}
-
-struct ChannelState {
-    id: ChannelId,
-    feed: Feed,
-}
-
-struct OutputState {
-    kind: OutputKind,
-    capture: Capture,
-}
-
-enum OutputKind {
-    Program,
-    Aux(BusId),
-    MixMinus { id: BusId, channel: String },
+    feeds: BTreeMap<String, Feed>,
+    captures: BTreeMap<String, Capture>,
 }
 
 impl Session {
@@ -98,56 +45,45 @@ impl Session {
                 if self.mixer.is_some() {
                     return error("`engine` has to come before anything else");
                 }
-                merge(&mut self.settings, settings);
+                mixer_desk::merge(&mut self.settings, settings);
             }
             Command::Echo(text) => return Ok(Some(Report::Text(text.clone()))),
             Command::Channel(decl) => self.mixer()?.add_channel(decl)?,
             Command::Aux(name) => {
                 let mixer = self.mixer()?;
-                mixer.claim(name)?;
-                let (id, reader) = mixer.control.add_aux()?;
-                mixer.add_output(name, OutputKind::Aux(id), reader);
+                let reader = mixer.desk.add_aux(name)?;
+                mixer.captures.insert(name.clone(), Capture::new(reader));
             }
             Command::MixMinus { channel, name } => {
                 let mixer = self.mixer()?;
-                mixer.claim(name)?;
-                let channel_id = mixer.channel(channel)?.id;
-                let (id, reader) = mixer.control.add_mix_minus(channel_id)?;
-                let kind = OutputKind::MixMinus {
-                    id,
-                    channel: channel.clone(),
-                };
-                mixer.add_output(name, kind, reader);
+                let reader = mixer.desk.add_mix_minus(channel, name)?;
+                mixer.captures.insert(name.clone(), Capture::new(reader));
             }
             Command::Remove(name) => {
-                let removed = self.mixer()?.remove(name)?;
-                self.finished.extend(removed);
-            }
-            Command::Trim { channel, db } => {
                 let mixer = self.mixer()?;
-                let id = mixer.channel(channel)?.id;
-                mixer.control.set_trim(id, *db)?;
+                let outputs = mixer.desk.remove(name)?;
+                mixer.feeds.remove(name);
+                let recordings: Vec<Recording> = outputs
+                    .iter()
+                    .filter_map(|output| mixer.captures.remove(output)?.take_recording())
+                    .collect();
+                self.finished.extend(recordings);
             }
-            Command::Fader { target, db } => self.mixer()?.fader(target, *db)?,
-            Command::Mute { target, muted } => self.mixer()?.mute(target, *muted)?,
-            Command::Pan { channel, pan } => {
-                let mixer = self.mixer()?;
-                let id = mixer.channel(channel)?.id;
-                mixer.control.set_pan(id, *pan)?;
-            }
+            Command::Trim { channel, db } => self.mixer()?.desk.trim(channel, *db)?,
+            Command::Fader { target, db } => self.mixer()?.desk.fader(target, *db)?,
+            Command::Mute { target, muted } => self.mixer()?.desk.mute(target, *muted)?,
+            Command::Pan { channel, pan } => self.mixer()?.desk.pan(channel, *pan)?,
             Command::Program { channel, assigned } => {
-                let mixer = self.mixer()?;
-                let id = mixer.channel(channel)?.id;
-                mixer.control.set_program(id, *assigned)?;
+                self.mixer()?.desk.program(channel, *assigned)?
             }
             Command::Send {
                 channel,
                 aux,
                 db,
                 tap,
-            } => self.mixer()?.send(channel, aux, *db, *tap)?,
+            } => self.mixer()?.desk.send(channel, aux, *db, *tap)?,
             Command::Source { channel, change } => {
-                let feed = &mut self.mixer()?.channel_mut(channel)?.feed;
+                let feed = self.mixer()?.feed(channel)?;
                 match change {
                     SourceChange::Stop => feed.stop(),
                     SourceChange::Start => feed.start(),
@@ -158,11 +94,7 @@ impl Session {
             Command::Play(decl) => self.mixer()?.play(decl)?,
             Command::Run(length) => self.mixer()?.run(*length),
             Command::Record { output, path } => {
-                let replaced = self
-                    .mixer()?
-                    .output_mut(output)?
-                    .capture
-                    .record(path.clone());
+                let replaced = self.mixer()?.capture(output)?.record(path.clone());
                 self.finished.extend(replaced);
             }
             Command::Meter(name) => {
@@ -172,11 +104,12 @@ impl Session {
                     .map(|text| Some(Report::Text(text)));
             }
             Command::Expect(expectation) => {
-                let actual = self.mixer()?.measure(expectation)?;
-                return Ok(Some(Report::Check {
-                    passed: expectation.comparison.holds(actual),
-                    text: format!("{expectation} (got {})", show(actual)),
-                }));
+                let mixer = self.mixer()?;
+                let actual = match mixer.desk.measure(expectation)? {
+                    Some(actual) => actual,
+                    None => mixer.measure(expectation)?,
+                };
+                return Ok(Some(mixer_desk::check(expectation, actual)));
             }
         }
         Ok(None)
@@ -187,9 +120,9 @@ impl Session {
         if let Some(mixer) = &mut self.mixer {
             recordings.extend(
                 mixer
-                    .outputs
+                    .captures
                     .values_mut()
-                    .filter_map(|output| output.capture.take_recording()),
+                    .filter_map(|capture| capture.take_recording()),
             );
         }
         let mut written = Vec::new();
@@ -210,7 +143,7 @@ impl Session {
 
 impl Mixer {
     fn new(settings: &EngineSettings) -> Result<Self> {
-        let config = config(settings);
+        let config = mixer_desk::engine_config(settings);
         let rate = config.sample_rate;
         let block = config.block_size;
         let period_frames = match settings.period {
@@ -221,37 +154,22 @@ impl Mixer {
             return error("the engine period has to be at least one frame");
         }
         let (engine, control, program) = mixer_engine::new(config)?;
-        let mut outputs = BTreeMap::new();
-        outputs.insert(
-            PROGRAM.to_string(),
-            OutputState {
-                kind: OutputKind::Program,
-                capture: Capture::new(program),
-            },
-        );
         Ok(Self {
             engine,
-            control,
+            desk: Desk::new(control),
             rate,
             block,
             period_frames,
             now_frames: 0,
             ticks: 0,
             produced: 0,
-            channels: BTreeMap::new(),
-            outputs,
+            feeds: BTreeMap::new(),
+            captures: BTreeMap::from([(PROGRAM.to_string(), Capture::new(program))]),
         })
     }
 
-    fn claim(&self, name: &str) -> Result<()> {
-        if self.channels.contains_key(name) || self.outputs.contains_key(name) {
-            return error(format!("the name {name} is already taken"));
-        }
-        Ok(())
-    }
-
     fn add_channel(&mut self, decl: &ChannelDecl) -> Result<()> {
-        self.claim(&decl.name)?;
+        self.desk.claim(&decl.name)?;
         let channels = match decl.layout {
             Layout::Mono => 1,
             Layout::Stereo => 2,
@@ -297,90 +215,10 @@ impl Mixer {
         if let Some(latency) = decl.latency {
             spec.latency = latency;
         }
-        let (id, writer) = self.control.add_channel(spec)?;
+        let writer = self.desk.add_channel(&decl.name, spec)?;
         let now = self.seconds(self.now_frames);
         let feed = Feed::new(writer, signal, decl.drift_ppm, decl.packet, now);
-        self.channels
-            .insert(decl.name.clone(), ChannelState { id, feed });
-        Ok(())
-    }
-
-    fn add_output(&mut self, name: &str, kind: OutputKind, reader: mixer_engine::Reader) {
-        self.outputs.insert(
-            name.to_string(),
-            OutputState {
-                kind,
-                capture: Capture::new(reader),
-            },
-        );
-    }
-
-    fn remove(&mut self, name: &str) -> Result<Vec<Recording>> {
-        let mut recordings = Vec::new();
-        if let Some(channel) = self.channels.get(name) {
-            self.control.remove_channel(channel.id)?;
-            self.channels.remove(name);
-            let returns: Vec<String> = self
-                .outputs
-                .iter()
-                .filter(|(_, output)| {
-                    matches!(&output.kind, OutputKind::MixMinus { channel, .. } if channel == name)
-                })
-                .map(|(name, _)| name.clone())
-                .collect();
-            for output in returns {
-                if let Some(mut output) = self.outputs.remove(&output) {
-                    recordings.extend(output.capture.take_recording());
-                }
-            }
-            return Ok(recordings);
-        }
-        let id = match self.output(name)?.kind {
-            OutputKind::Program => return error("program cannot be removed"),
-            OutputKind::Aux(id) | OutputKind::MixMinus { id, .. } => id,
-        };
-        self.control.remove_bus(id)?;
-        if let Some(mut output) = self.outputs.remove(name) {
-            recordings.extend(output.capture.take_recording());
-        }
-        Ok(recordings)
-    }
-
-    fn send(&mut self, channel: &str, aux: &str, db: f32, tap: Tap) -> Result<()> {
-        let channel = self.channel(channel)?.id;
-        let OutputKind::Aux(bus) = self.output(aux)?.kind else {
-            return error(format!("{aux} is not an aux"));
-        };
-        let tap = match tap {
-            Tap::Pre => mixer_engine::Tap::PreFader,
-            Tap::Post => mixer_engine::Tap::PostFader,
-        };
-        Ok(self.control.set_send(channel, bus, db, tap)?)
-    }
-
-    fn fader(&mut self, target: &str, db: f32) -> Result<()> {
-        if let Some(channel) = self.channels.get(target) {
-            return Ok(self.control.set_fader(channel.id, db)?);
-        }
-        match self.output(target)?.kind {
-            OutputKind::Program => self.control.set_program_fader(db)?,
-            OutputKind::Aux(id) | OutputKind::MixMinus { id, .. } => {
-                self.control.set_bus_fader(id, db)?
-            }
-        }
-        Ok(())
-    }
-
-    fn mute(&mut self, target: &str, muted: bool) -> Result<()> {
-        if let Some(channel) = self.channels.get(target) {
-            return Ok(self.control.set_mute(channel.id, muted)?);
-        }
-        match self.output(target)?.kind {
-            OutputKind::Program => self.control.set_program_mute(muted)?,
-            OutputKind::Aux(id) | OutputKind::MixMinus { id, .. } => {
-                self.control.set_bus_mute(id, muted)?
-            }
-        }
+        self.feeds.insert(decl.name.clone(), feed);
         Ok(())
     }
 
@@ -404,10 +242,10 @@ impl Mixer {
             start: self.seconds(self.now_frames),
         };
         let name = decl.output.as_str();
-        if self.output(name)?.capture.is_played() {
+        if self.capture(name)?.is_played() {
             return error(format!("{name} is already playing"));
         }
-        let OutputState { kind, capture } = self.outputs.remove(name).expect("checked above");
+        let capture = self.captures.remove(name).expect("checked above");
         let (capture, outcome) = match capture.play(device, self.block) {
             Ok(capture) => (capture, Ok(())),
             Err(refused) => {
@@ -415,36 +253,34 @@ impl Mixer {
                 (capture, error(format!("cannot play {name}: {cause}")))
             }
         };
-        self.outputs
-            .insert(name.to_string(), OutputState { kind, capture });
+        self.captures.insert(name.to_string(), capture);
         outcome
     }
 
     fn run(&mut self, length: Duration) {
         let end = self.now_frames + (length.as_secs_f64() * self.rate as f64).round() as u64;
         let end_seconds = self.seconds(end);
-        for output in self.outputs.values_mut() {
-            output.capture.start_window();
+        for capture in self.captures.values_mut() {
+            capture.start_window();
         }
         loop {
             let master = self.ticks * self.period_frames;
             let device = self
-                .outputs
+                .captures
                 .iter()
-                .filter_map(|(name, output)| Some((output.capture.next_tick()?, name)))
+                .filter_map(|(name, capture)| Some((capture.next_tick()?, name)))
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(time, name)| (time, name.clone()));
             match device {
                 Some((time, name)) if time < end_seconds && time < self.seconds(master) => {
-                    let output = self.outputs.get_mut(&name).expect("found above");
-                    output.capture.tick();
+                    self.captures.get_mut(&name).expect("found above").tick();
                 }
                 _ if master < end => self.tick(),
                 _ => break,
             }
         }
-        for output in self.outputs.values_mut() {
-            output.capture.end_window();
+        for capture in self.captures.values_mut() {
+            capture.end_window();
         }
         self.now_frames = end;
     }
@@ -452,15 +288,15 @@ impl Mixer {
     fn tick(&mut self) {
         let master = self.ticks * self.period_frames;
         let now = self.seconds(master);
-        for channel in self.channels.values_mut() {
-            channel.feed.advance_to(now);
+        for feed in self.feeds.values_mut() {
+            feed.advance_to(now);
         }
         while self.produced < master + self.period_frames {
             self.engine.process(at(self.seconds(self.produced)));
             self.produced += self.block as u64;
         }
-        for output in self.outputs.values_mut() {
-            output.capture.drain();
+        for capture in self.captures.values_mut() {
+            capture.drain();
         }
         self.ticks += 1;
     }
@@ -471,176 +307,66 @@ impl Mixer {
 
     fn measure(&mut self, expectation: &Expectation) -> Result<f64> {
         let target = expectation.target.as_str();
-        let side = expectation.side;
+        let capture = self.capture(target)?;
         Ok(match expectation.metric {
-            Metric::Peak => self.output(target)?.capture.peak_dbfs(side),
-            Metric::Rms => self.output(target)?.capture.rms_dbfs(side),
-            Metric::Tone(hz) => self.output(target)?.capture.tone_dbfs(side, hz),
-            Metric::Dropped => match self.output(target)?.kind {
-                OutputKind::Program => self.control.program_meter().dropped_frames as f64,
-                OutputKind::Aux(id) | OutputKind::MixMinus { id, .. } => {
-                    self.control.bus_meter(id)?.dropped_frames as f64
-                }
-            },
-            Metric::Momentary | Metric::ShortTerm | Metric::Integrated | Metric::TruePeak => {
-                if target != PROGRAM {
-                    return error(format!(
-                        "{} is only measured on program",
-                        expectation.metric
-                    ));
-                }
-                let loudness = self.control.program_meter().loudness;
-                match expectation.metric {
-                    Metric::Momentary => loudness.momentary_lufs,
-                    Metric::ShortTerm => loudness.short_term_lufs,
-                    Metric::Integrated => loudness.integrated_lufs,
-                    _ => loudness.max_true_peak_dbtp,
-                }
-            }
-            Metric::InputPeak => {
-                let id = self.channel(target)?.id;
-                let peak = self.control.channel_meter(id)?.peak_dbfs;
-                match side {
-                    Side::Both => peak[0].max(peak[1]) as f64,
-                    Side::Left => peak[0] as f64,
-                    Side::Right => peak[1] as f64,
-                }
-            }
-            Metric::Correction | Metric::Buffered | Metric::Underruns | Metric::Resyncs => {
-                let status = self.retime_status(target)?;
-                match expectation.metric {
-                    Metric::Correction => status.correction_ppm as f64,
-                    Metric::Buffered => status.buffered_ms as f64,
-                    Metric::Underruns => status.underruns as f64,
-                    _ => status.resyncs as f64,
-                }
+            Metric::Peak => capture.peak_dbfs(expectation.side),
+            Metric::Rms => capture.rms_dbfs(expectation.side),
+            Metric::Tone(hz) => capture.tone_dbfs(expectation.side, hz),
+            metric => {
+                let status = capture.retime_status().ok_or_else(|| {
+                    DeskError::from(format!("{target} is not played on a device"))
+                })?;
+                mixer_desk::retime_metric(metric, &status)
             }
         })
     }
 
-    fn retime_status(&mut self, name: &str) -> Result<RetimeStatus> {
-        if let Some(channel) = self.channels.get(name) {
-            return Ok(self.control.channel_meter(channel.id)?.input);
-        }
-        self.output(name)?
-            .capture
-            .retime_status()
-            .ok_or_else(|| SessionError(format!("{name} is not played on a device")))
-    }
-
     fn meter(&mut self, name: Option<&str>) -> Result<String> {
         let mut text = format!("t={:.3} s", self.seconds(self.now_frames));
-        let channels: Vec<String> = match name {
-            Some(name) if self.channels.contains_key(name) => vec![name.to_string()],
+        let (channels, outputs) = match name {
+            Some(name) if self.desk.has_channel(name) => (vec![name.to_string()], Vec::new()),
             Some(name) => {
-                self.output(name)?;
-                Vec::new()
+                self.capture(name)?;
+                (Vec::new(), vec![name.to_string()])
             }
-            None => self.channels.keys().cloned().collect(),
-        };
-        let outputs: Vec<String> = match name {
-            Some(name) if self.outputs.contains_key(name) => vec![name.to_string()],
-            Some(_) => Vec::new(),
-            None => self.outputs.keys().cloned().collect(),
+            None => (self.desk.channel_names(), self.desk.output_names()),
         };
         for name in channels {
-            let meter = self.control.channel_meter(self.channels[&name].id)?;
-            let input = meter.input;
-            let _ = write!(
-                text,
-                "\n{name:<14} input-peak {:>6} dBFS  {:<7}  buffered {:5.1} ms  correction {:+7.1} ppm  underruns {}  resyncs {}",
-                show(meter.peak_dbfs[0].max(meter.peak_dbfs[1]) as f64),
-                if input.running { "running" } else { "waiting" },
-                input.buffered_ms,
-                input.correction_ppm,
-                input.underruns,
-                input.resyncs,
-            );
+            let _ = write!(text, "\n{}", self.desk.channel_line(&name)?);
         }
         for name in outputs {
-            let output = &self.outputs[&name];
+            let capture = &self.captures[&name];
             let _ = write!(
                 text,
                 "\n{name:<14} peak {:>6} dBFS  rms {:>6} dBFS  over the last {:.1} s",
-                show(output.capture.peak_dbfs(Side::Both)),
-                show(output.capture.rms_dbfs(Side::Both)),
-                output.capture.window_seconds(),
+                mixer_desk::show(capture.peak_dbfs(Side::Both)),
+                mixer_desk::show(capture.rms_dbfs(Side::Both)),
+                capture.window_seconds(),
             );
-            if let Some(status) = output.capture.retime_status() {
+            if let Some(status) = capture.retime_status() {
                 let _ = write!(
                     text,
-                    "\n{:<14} played {:<7}  buffered {:5.1} ms  correction {:+7.1} ppm  underruns {}  resyncs {}",
+                    "\n{:<14} played {}",
                     "",
-                    if status.running { "running" } else { "waiting" },
-                    status.buffered_ms,
-                    status.correction_ppm,
-                    status.underruns,
-                    status.resyncs,
+                    mixer_desk::retime_line(&status)
                 );
             }
-            if let OutputKind::Program = output.kind {
-                let loudness = self.control.program_meter().loudness;
-                let _ = write!(
-                    text,
-                    "\n{:<14} momentary {} LUFS  short-term {} LUFS  integrated {} LUFS  true-peak {} dBTP",
-                    "",
-                    show(loudness.momentary_lufs),
-                    show(loudness.short_term_lufs),
-                    show(loudness.integrated_lufs),
-                    show(loudness.max_true_peak_dbtp),
-                );
+            if name == PROGRAM {
+                let _ = write!(text, "\n{}", self.desk.loudness_line());
             }
         }
         Ok(text)
     }
 
-    fn channel(&self, name: &str) -> Result<&ChannelState> {
-        self.channels
-            .get(name)
-            .ok_or_else(|| SessionError(format!("no channel named {name}")))
-    }
-
-    fn channel_mut(&mut self, name: &str) -> Result<&mut ChannelState> {
-        self.channels
+    fn feed(&mut self, name: &str) -> Result<&mut Feed> {
+        self.feeds
             .get_mut(name)
-            .ok_or_else(|| SessionError(format!("no channel named {name}")))
+            .ok_or_else(|| DeskError::from(format!("no channel named {name}")))
     }
 
-    fn output(&self, name: &str) -> Result<&OutputState> {
-        self.outputs
-            .get(name)
-            .ok_or_else(|| SessionError(format!("no output named {name}")))
-    }
-
-    fn output_mut(&mut self, name: &str) -> Result<&mut OutputState> {
-        self.outputs
+    fn capture(&mut self, name: &str) -> Result<&mut Capture> {
+        self.captures
             .get_mut(name)
-            .ok_or_else(|| SessionError(format!("no output named {name}")))
-    }
-}
-
-fn merge(settings: &mut EngineSettings, update: &EngineSettings) {
-    settings.rate = update.rate.or(settings.rate);
-    settings.block = update.block.or(settings.block);
-    settings.channels = update.channels.or(settings.channels);
-    settings.buses = update.buses.or(settings.buses);
-    settings.period = update.period.or(settings.period);
-}
-
-fn config(settings: &EngineSettings) -> EngineConfig {
-    let defaults = EngineConfig::default();
-    EngineConfig {
-        sample_rate: settings.rate.unwrap_or(defaults.sample_rate),
-        block_size: settings.block.unwrap_or(defaults.block_size),
-        max_channels: settings.channels.unwrap_or(defaults.max_channels),
-        max_buses: settings.buses.unwrap_or(defaults.max_buses),
-    }
-}
-
-fn show(value: f64) -> String {
-    if value == f64::NEG_INFINITY {
-        "-inf".to_string()
-    } else {
-        format!("{value:.1}")
+            .ok_or_else(|| DeskError::from(format!("no output named {name}")))
     }
 }
