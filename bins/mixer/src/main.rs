@@ -1,44 +1,42 @@
+use clap::{Parser, Subcommand};
 use mixer_desk::{DeskError, Report};
 use mixer_live::LiveSession;
 use mixer_script::{Command, parse_line};
 use mixer_sim::Session;
+use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "\
-usage: mixer <script>          simulate a script
-       mixer -                 simulate commands from stdin
-       mixer live [<script>]   run a script on this machine's audio devices, then read commands
-       mixer ui [<script>]     open the mixer window, after running a script if given
-       mixer devices           list audio devices and the apps playing now
-
-engine [rate <hz>] [block <frames>] [channels <n>] [buses <n>] [period <time>] [clock <device>]
-channel <name> mono|stereo <source> [rate <hz>] [drift <ppm>] [latency <time>] [packet <time>]
-        source: tone <hz> <dbfs> | wav <path> | silence | device <device> | app <app>
-aux <name>
-mixminus <channel> [<name>]
-remove <name>
-trim <channel> <db>
-fader <name> <db>
-mute <name> on|off
-pan <channel> <-1..1>
-program <channel> on|off
-send <channel> <aux> <db> pre|post
-source <channel> stop | start | drift <ppm> | burst <time>
-play <output> [<device>] [latency <time>]
-play <output> [rate <hz>] [drift <ppm>] [period <time>] [latency <time>]
-stop <output>
-run <time>
-record <output> <path>
-meter [<name>]
-expect <name>[.left|.right] <metric> <|<=|>|>=|== <value>
-expect <name>[.left|.right] <metric> ~ <value> within <tolerance>
-        outputs:  peak rms tone <hz> dropped
-        program:  momentary short-term integrated true-peak
-        channels and played outputs: correction buffered underruns resyncs
-        channels: input-peak
-echo <text>
+const SCRIPT_REFERENCE: &str = "\
+Script commands:
+  engine [rate <hz>] [block <frames>] [channels <n>] [buses <n>] [period <time>] [clock <device>]
+  channel <name> mono|stereo <source> [rate <hz>] [drift <ppm>] [latency <time>] [packet <time>]
+          source: tone <hz> <dbfs> | wav <path> | silence | device <device> | app <app>
+  aux <name>
+  mixminus <channel> [<name>]
+  remove <name>
+  trim <channel> <db>
+  fader <name> <db>
+  mute <name> on|off
+  pan <channel> <-1..1>
+  program <channel> on|off
+  send <channel> <aux> <db> pre|post
+  source <channel> stop | start | drift <ppm> | burst <time>
+  play <output> [<device>] [latency <time>]
+  play <output> [rate <hz>] [drift <ppm>] [period <time>] [latency <time>]
+  stop <output>
+  run <time>
+  record <output> <path>
+  meter [<name>]
+  expect <name>[.left|.right] <metric> <|<=|>|>=|== <value>
+  expect <name>[.left|.right] <metric> ~ <value> within <tolerance>
+          outputs:  peak rms tone <hz> dropped
+          program:  momentary short-term integrated true-peak
+          channels and played outputs: correction buffered underruns resyncs
+          channels: input-peak
+  echo <text>
 
 Times take a unit (2s, 250ms). Levels in dB accept -inf.
 Outputs are program, auxes and mix-minus buses. Window metrics cover the last run.
@@ -47,6 +45,35 @@ rms, tone and record need the simulator. Live, the engine runs on the clock devi
 the default output unless given, and play without a device uses the default output.
 Devices and apps are named in full or by a unique part, quoted when the name has spaces.
 An app plays into the mixer through Spaghetti and is silent elsewhere while it is a channel.";
+
+#[derive(Parser)]
+#[command(name = "mixer", version, about = "Mix audio from scripts")]
+#[command(arg_required_else_help = true, after_long_help = SCRIPT_REFERENCE)]
+struct Cli {
+    #[command(subcommand)]
+    mode: Mode,
+}
+
+#[derive(Subcommand)]
+enum Mode {
+    /// Simulate a script
+    Sim {
+        /// Script to run, or - to read commands from stdin
+        script: PathBuf,
+    },
+    /// Mix on this machine's audio devices, reading commands from stdin
+    Live {
+        /// Script to run first
+        script: Option<PathBuf>,
+    },
+    /// Open the mixer window
+    Ui {
+        /// Script to run first
+        script: Option<PathBuf>,
+    },
+    /// List audio devices and the apps playing now
+    Devices,
+}
 
 #[derive(Default)]
 struct Tally {
@@ -57,39 +84,35 @@ struct Tally {
 type Execute<'a> = dyn FnMut(&Command) -> Result<Option<Report>, DeskError> + 'a;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.as_slice() {
-        [flag] if flag == "-h" || flag == "--help" => {
-            println!("{USAGE}");
+    match Cli::parse().mode {
+        Mode::Sim { script } => simulate(&script),
+        Mode::Live { script } => live(script.as_deref()),
+        Mode::Ui { script } => ui(script.as_deref()),
+        Mode::Devices => devices(),
+    }
+}
+
+fn devices() -> ExitCode {
+    match mixer_live::list_devices() {
+        Ok(text) => {
+            print!("{text}");
+            match mixer_live::playing_apps() {
+                Ok(apps) => println!("apps playing:\n    {}", apps.join("\n    ")),
+                Err(error) => println!("apps playing: {error}"),
+            }
             ExitCode::SUCCESS
         }
-        [command] if command == "devices" => match mixer_live::list_devices() {
-            Ok(text) => {
-                print!("{text}");
-                match mixer_live::playing_apps() {
-                    Ok(apps) => println!("apps playing:\n    {}", apps.join("\n    ")),
-                    Err(error) => println!("apps playing: {error}"),
-                }
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                eprintln!("error: {error}");
-                ExitCode::from(2)
-            }
-        },
-        [command, script @ ..] if command == "live" && script.len() <= 1 => live(script.first()),
-        [command, script @ ..] if command == "ui" && script.len() <= 1 => ui(script.first()),
-        [source] => simulate(source),
-        _ => {
-            eprintln!("{USAGE}");
+        Err(error) => {
+            eprintln!("error: {error}");
             ExitCode::from(2)
         }
     }
 }
 
-fn simulate(source: &str) -> ExitCode {
-    let interactive = source == "-" && io::stdin().is_terminal();
-    let input: Box<dyn BufRead> = if source == "-" {
+fn simulate(source: &Path) -> ExitCode {
+    let from_stdin = source == Path::new("-");
+    let interactive = from_stdin && io::stdin().is_terminal();
+    let input: Box<dyn BufRead> = if from_stdin {
         Box::new(io::stdin().lock())
     } else {
         match open(source) {
@@ -103,7 +126,7 @@ fn simulate(source: &str) -> ExitCode {
     let aborted = run(
         &mut |command| session.execute(command),
         input,
-        source,
+        source.display(),
         interactive,
         &mut tally,
     );
@@ -120,7 +143,7 @@ fn simulate(source: &str) -> ExitCode {
     conclude(&tally, aborted)
 }
 
-fn live(script: Option<&String>) -> ExitCode {
+fn live(script: Option<&Path>) -> ExitCode {
     let mut session = LiveSession::new();
     let mut tally = Tally::default();
     let mut execute = |command: &Command| session.execute(command);
@@ -129,7 +152,7 @@ fn live(script: Option<&String>) -> ExitCode {
         let Some(input) = open(script) else {
             return ExitCode::from(2);
         };
-        aborted = run(&mut execute, input, script, false, &mut tally);
+        aborted = run(&mut execute, input, script.display(), false, &mut tally);
     }
     if !aborted {
         let interactive = io::stdin().is_terminal();
@@ -140,7 +163,7 @@ fn live(script: Option<&String>) -> ExitCode {
     conclude(&tally, aborted)
 }
 
-fn ui(script: Option<&String>) -> ExitCode {
+fn ui(script: Option<&Path>) -> ExitCode {
     let mut session = LiveSession::new();
     if let Some(script) = script {
         let Some(input) = open(script) else {
@@ -150,7 +173,7 @@ fn ui(script: Option<&String>) -> ExitCode {
         if run(
             &mut |command| session.execute(command),
             input,
-            script,
+            script.display(),
             false,
             &mut tally,
         ) {
@@ -167,11 +190,11 @@ fn ui(script: Option<&String>) -> ExitCode {
     }
 }
 
-fn open(path: &str) -> Option<Box<dyn BufRead>> {
+fn open(path: &Path) -> Option<Box<dyn BufRead>> {
     match File::open(path) {
         Ok(file) => Some(Box::new(BufReader::new(file))),
         Err(error) => {
-            eprintln!("error: {path}: {error}");
+            eprintln!("error: {}: {error}", path.display());
             None
         }
     }
@@ -193,7 +216,7 @@ fn conclude(tally: &Tally, aborted: bool) -> ExitCode {
 fn run(
     execute: &mut Execute,
     input: Box<dyn BufRead + '_>,
-    source: &str,
+    source: impl Display,
     interactive: bool,
     tally: &mut Tally,
 ) -> bool {

@@ -22,6 +22,7 @@ mixer-script = { path = "crates/script" }
 mixer-sim = { path = "crates/sim" }
 
 assert_no_alloc = "1.1.2"
+clap = { version = "4.6.7", features = ["derive"] }
 cpal = "0.18.2"
 eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow"] }
 ebur128 = "0.1.10"

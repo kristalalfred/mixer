@@ -16,7 +16,7 @@ fmt:
 
 # Simulate a mixer script, or `-` to type commands
 run script="scenarios/demo.mix":
-    cargo run --quiet --bin mixer -- {{script}}
+    cargo run --quiet --bin mixer -- sim {{script}}
 
 # Mix on this Mac's audio devices, optionally starting from a script: just live live/desktop.mix
 live *script:
@@ -39,7 +39,7 @@ scenarios:
     cargo build --quiet --bin mixer || exit 1
     failed=0
     for script in scenarios/*.mix; do
-        if result=$(target/debug/mixer "$script" 2>&1); then
+        if result=$(target/debug/mixer sim "$script" 2>&1); then
             echo "ok    $script: $(echo "$result" | tail -1)"
         else
             echo "FAIL  $script"
