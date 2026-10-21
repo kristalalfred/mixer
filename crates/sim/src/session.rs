@@ -624,6 +624,7 @@ fn merge(settings: &mut EngineSettings, update: &EngineSettings) {
     settings.block = update.block.or(settings.block);
     settings.channels = update.channels.or(settings.channels);
     settings.buses = update.buses.or(settings.buses);
+    settings.period = update.period.or(settings.period);
 }
 
 fn config(settings: &EngineSettings) -> EngineConfig {
