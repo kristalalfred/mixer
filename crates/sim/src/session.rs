@@ -1,11 +1,10 @@
 use crate::capture::{Capture, Device, Recording};
-use crate::feed::{Feed, Signal, at};
-use crate::wav;
 use mixer_desk::{Desk, DeskError, PROGRAM, Report, Result, error};
 use mixer_engine::{ChannelSpec, Engine};
 use mixer_script::{
     ChannelDecl, Command, EngineSettings, Expectation, Layout, Metric, PlayDecl, Side, SourceChange,
 };
+use mixer_signal::{Feed, at, wav};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -170,43 +169,7 @@ impl Mixer {
 
     fn add_channel(&mut self, decl: &ChannelDecl) -> Result<()> {
         self.desk.claim(&decl.name)?;
-        let channels = match decl.layout {
-            Layout::Mono => 1,
-            Layout::Stereo => 2,
-        };
-        let generated_rate = decl.rate.unwrap_or(self.rate);
-        let (signal, source_rate) = match &decl.signal {
-            mixer_script::Signal::Tone { hz, dbfs } => (
-                Signal::Tone {
-                    step: std::f64::consts::TAU * hz / generated_rate as f64,
-                    amplitude: 10f32.powf(dbfs / 20.0),
-                    phase: 0.0,
-                },
-                generated_rate,
-            ),
-            mixer_script::Signal::Silence => (Signal::Silence, generated_rate),
-            mixer_script::Signal::Wav(_) if decl.rate.is_some() => {
-                return error("a wav source plays at the file's own rate");
-            }
-            mixer_script::Signal::Wav(path) => {
-                let file = wav::read(path)?;
-                if file.channels as usize != channels {
-                    return error(format!(
-                        "{} has {} channels but {} is declared with {channels}",
-                        path.display(),
-                        file.channels,
-                        decl.name
-                    ));
-                }
-                (
-                    Signal::Recording {
-                        samples: file.samples,
-                        position: 0,
-                    },
-                    file.rate,
-                )
-            }
-        };
+        let (signal, source_rate) = mixer_signal::from_decl(decl, self.rate)?;
         let layout = match decl.layout {
             Layout::Mono => mixer_engine::Layout::Mono,
             Layout::Stereo => mixer_engine::Layout::Stereo,

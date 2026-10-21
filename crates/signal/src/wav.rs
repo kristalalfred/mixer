@@ -1,12 +1,12 @@
 use std::path::Path;
 
-pub(crate) struct WavFile {
+pub struct WavFile {
     pub rate: u32,
     pub channels: u16,
     pub samples: Vec<f32>,
 }
 
-pub(crate) fn read(path: &Path) -> Result<WavFile, String> {
+pub fn read(path: &Path) -> Result<WavFile, String> {
     let describe = |error: hound::Error| format!("{}: {error}", path.display());
     let mut reader = hound::WavReader::open(path).map_err(describe)?;
     let spec = reader.spec();
@@ -31,7 +31,7 @@ pub(crate) fn read(path: &Path) -> Result<WavFile, String> {
     })
 }
 
-pub(crate) fn write_stereo(path: &Path, rate: u32, samples: &[f32]) -> Result<(), String> {
+pub fn write_stereo(path: &Path, rate: u32, samples: &[f32]) -> Result<(), String> {
     let describe = |error: hound::Error| format!("{}: {error}", path.display());
     if let Some(parent) = path
         .parent()

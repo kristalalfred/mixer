@@ -147,6 +147,15 @@ name = "mixer-script"
 version = "0.1.0"
 
 [[package]]
+name = "mixer-signal"
+version = "0.1.0"
+dependencies = [
+ "hound",
+ "mixer-engine",
+ "mixer-script",
+]
+
+[[package]]
 name = "mixer-sim"
 version = "0.1.0"
 dependencies = [
@@ -154,6 +163,7 @@ dependencies = [
  "mixer-desk",
  "mixer-engine",
  "mixer-script",
+ "mixer-signal",
 ]
 
 [[package]]

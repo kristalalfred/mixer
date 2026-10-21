@@ -2,7 +2,7 @@ use mixer_engine::Writer;
 use std::f64::consts::TAU;
 use std::time::Duration;
 
-pub(crate) enum Signal {
+pub enum Signal {
     Tone {
         step: f64,
         amplitude: f32,
@@ -15,7 +15,7 @@ pub(crate) enum Signal {
     Silence,
 }
 
-pub(crate) struct Feed {
+pub struct Feed {
     writer: Writer,
     signal: Signal,
     source_rate: f64,
@@ -145,6 +145,6 @@ impl Feed {
     }
 }
 
-pub(crate) fn at(seconds: f64) -> Duration {
+pub fn at(seconds: f64) -> Duration {
     Duration::from_secs_f64(seconds.max(0.0))
 }
