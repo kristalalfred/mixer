@@ -88,6 +88,7 @@ enum Output {
 
 impl LiveSession {
     pub fn new() -> Self {
+        spaghetti::release_on_interrupt();
         Self::default()
     }
 
