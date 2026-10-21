@@ -1,9 +1,8 @@
 use mixer_engine::{
-    BusId, ChannelId, ChannelSpec, Control, ControlError, EngineConfig, Reader, RetimeStatus,
-    Writer,
+    BusId, ChannelId, ChannelSpec, Control, ControlError, EngineConfig, Loudness, Reader,
+    RetimeStatus, Writer,
 };
 use mixer_script::{EngineSettings, Expectation, Metric, Side, Tap};
-use std::collections::BTreeMap;
 use std::fmt;
 
 pub const PROGRAM: &str = "program";
@@ -43,24 +42,67 @@ pub fn error<T>(message: impl Into<String>) -> Result<T> {
     Err(DeskError(message.into()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChannelSettings {
+    pub trim_db: f32,
+    pub fader_db: f32,
+    pub muted: bool,
+    pub pan: f32,
+    pub program: bool,
+}
+
+impl Default for ChannelSettings {
+    fn default() -> Self {
+        Self {
+            trim_db: 0.0,
+            fader_db: 0.0,
+            muted: false,
+            pan: 0.0,
+            program: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BusSettings {
+    pub fader_db: f32,
+    pub muted: bool,
+}
+
 enum Output {
     Program,
     Aux(BusId),
     MixMinus { id: BusId, channel: String },
 }
 
+struct ChannelEntry {
+    name: String,
+    id: ChannelId,
+    settings: ChannelSettings,
+}
+
+struct OutputEntry {
+    name: String,
+    output: Output,
+    settings: BusSettings,
+}
+
 pub struct Desk {
     control: Control,
-    channels: BTreeMap<String, ChannelId>,
-    outputs: BTreeMap<String, Output>,
+    channels: Vec<ChannelEntry>,
+    outputs: Vec<OutputEntry>,
 }
 
 impl Desk {
     pub fn new(control: Control) -> Self {
         Self {
             control,
-            channels: BTreeMap::new(),
-            outputs: BTreeMap::from([(PROGRAM.to_string(), Output::Program)]),
+            channels: Vec::new(),
+            outputs: vec![OutputEntry {
+                name: PROGRAM.to_string(),
+                output: Output::Program,
+                settings: BusSettings::default(),
+            }],
         }
     }
 
@@ -73,98 +115,120 @@ impl Desk {
     }
 
     pub fn claim(&self, name: &str) -> Result<()> {
-        if self.channels.contains_key(name) || self.outputs.contains_key(name) {
+        if self.has_channel(name) || self.has_output(name) {
             return error(format!("the name {name} is already taken"));
         }
         Ok(())
     }
 
     pub fn has_channel(&self, name: &str) -> bool {
-        self.channels.contains_key(name)
+        self.channels.iter().any(|entry| entry.name == name)
     }
 
     pub fn has_output(&self, name: &str) -> bool {
-        self.outputs.contains_key(name)
+        self.outputs.iter().any(|entry| entry.name == name)
     }
 
     pub fn channel_names(&self) -> Vec<String> {
-        self.channels.keys().cloned().collect()
+        self.channels
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect()
     }
 
     pub fn output_names(&self) -> Vec<String> {
-        self.outputs.keys().cloned().collect()
+        self.outputs
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect()
+    }
+
+    pub fn channel_settings(&self, name: &str) -> Result<ChannelSettings> {
+        Ok(self.channel(name)?.settings)
+    }
+
+    pub fn output_settings(&self, name: &str) -> Result<BusSettings> {
+        Ok(self.output(name)?.settings)
     }
 
     pub fn add_channel(&mut self, name: &str, spec: ChannelSpec) -> Result<Writer> {
         self.claim(name)?;
         let (id, writer) = self.control.add_channel(spec)?;
-        self.channels.insert(name.to_string(), id);
+        self.channels.push(ChannelEntry {
+            name: name.to_string(),
+            id,
+            settings: ChannelSettings::default(),
+        });
         Ok(writer)
     }
 
     pub fn add_aux(&mut self, name: &str) -> Result<Reader> {
         self.claim(name)?;
         let (id, reader) = self.control.add_aux()?;
-        self.outputs.insert(name.to_string(), Output::Aux(id));
+        self.add_output(name, Output::Aux(id));
         Ok(reader)
     }
 
     pub fn add_mix_minus(&mut self, channel: &str, name: &str) -> Result<Reader> {
         self.claim(name)?;
-        let channel_id = self.channel(channel)?;
+        let channel_id = self.channel(channel)?.id;
         let (id, reader) = self.control.add_mix_minus(channel_id)?;
         let output = Output::MixMinus {
             id,
             channel: channel.to_string(),
         };
-        self.outputs.insert(name.to_string(), output);
+        self.add_output(name, output);
         Ok(reader)
     }
 
     pub fn remove(&mut self, name: &str) -> Result<Vec<String>> {
-        if let Some(id) = self.channels.get(name) {
-            self.control.remove_channel(*id)?;
-            self.channels.remove(name);
+        if let Some(index) = self.channels.iter().position(|entry| entry.name == name) {
+            self.control.remove_channel(self.channels[index].id)?;
+            self.channels.remove(index);
             let returns: Vec<String> = self
                 .outputs
                 .iter()
-                .filter(|(_, output)| {
-                    matches!(output, Output::MixMinus { channel, .. } if channel == name)
+                .filter(|entry| {
+                    matches!(&entry.output, Output::MixMinus { channel, .. } if channel == name)
                 })
-                .map(|(name, _)| name.clone())
+                .map(|entry| entry.name.clone())
                 .collect();
-            for output in &returns {
-                self.outputs.remove(output);
-            }
+            self.outputs.retain(|entry| !returns.contains(&entry.name));
             return Ok(returns);
         }
-        let id = match self.output(name)? {
+        let id = match self.output(name)?.output {
             Output::Program => return error("program cannot be removed"),
-            Output::Aux(id) | Output::MixMinus { id, .. } => *id,
+            Output::Aux(id) | Output::MixMinus { id, .. } => id,
         };
         self.control.remove_bus(id)?;
-        self.outputs.remove(name);
+        self.outputs.retain(|entry| entry.name != name);
         Ok(vec![name.to_string()])
     }
 
     pub fn trim(&mut self, channel: &str, db: f32) -> Result<()> {
-        let id = self.channel(channel)?;
-        Ok(self.control.set_trim(id, db)?)
+        let id = self.channel(channel)?.id;
+        self.control.set_trim(id, db)?;
+        self.channel_mut(channel).settings.trim_db = db;
+        Ok(())
     }
 
     pub fn pan(&mut self, channel: &str, pan: f32) -> Result<()> {
-        let id = self.channel(channel)?;
-        Ok(self.control.set_pan(id, pan)?)
+        let id = self.channel(channel)?.id;
+        self.control.set_pan(id, pan)?;
+        self.channel_mut(channel).settings.pan = pan.clamp(-1.0, 1.0);
+        Ok(())
     }
 
     pub fn program(&mut self, channel: &str, assigned: bool) -> Result<()> {
-        let id = self.channel(channel)?;
-        Ok(self.control.set_program(id, assigned)?)
+        let id = self.channel(channel)?.id;
+        self.control.set_program(id, assigned)?;
+        self.channel_mut(channel).settings.program = assigned;
+        Ok(())
     }
 
     pub fn send(&mut self, channel: &str, aux: &str, db: f32, tap: Tap) -> Result<()> {
-        let channel = self.channel(channel)?;
-        let Output::Aux(bus) = *self.output(aux)? else {
+        let channel = self.channel(channel)?.id;
+        let Output::Aux(bus) = self.output(aux)?.output else {
             return error(format!("{aux} is not an aux"));
         };
         let tap = match tap {
@@ -175,39 +239,54 @@ impl Desk {
     }
 
     pub fn fader(&mut self, target: &str, db: f32) -> Result<()> {
-        if let Some(id) = self.channels.get(target) {
-            return Ok(self.control.set_fader(*id, db)?);
+        if let Ok(channel) = self.channel(target) {
+            self.control.set_fader(channel.id, db)?;
+            self.channel_mut(target).settings.fader_db = db;
+            return Ok(());
         }
-        match *self.output(target)? {
+        match self.output(target)?.output {
             Output::Program => self.control.set_program_fader(db)?,
             Output::Aux(id) | Output::MixMinus { id, .. } => self.control.set_bus_fader(id, db)?,
         }
+        self.output_mut(target).settings.fader_db = db;
         Ok(())
     }
 
     pub fn mute(&mut self, target: &str, muted: bool) -> Result<()> {
-        if let Some(id) = self.channels.get(target) {
-            return Ok(self.control.set_mute(*id, muted)?);
+        if let Ok(channel) = self.channel(target) {
+            self.control.set_mute(channel.id, muted)?;
+            self.channel_mut(target).settings.muted = muted;
+            return Ok(());
         }
-        match *self.output(target)? {
+        match self.output(target)?.output {
             Output::Program => self.control.set_program_mute(muted)?,
             Output::Aux(id) | Output::MixMinus { id, .. } => {
                 self.control.set_bus_mute(id, muted)?
             }
         }
+        self.output_mut(target).settings.muted = muted;
         Ok(())
     }
 
     pub fn input_status(&mut self, channel: &str) -> Result<RetimeStatus> {
-        let id = self.channel(channel)?;
+        let id = self.channel(channel)?.id;
         Ok(self.control.channel_meter(id)?.input)
     }
 
+    pub fn channel_peak_dbfs(&mut self, channel: &str) -> Result<[f32; 2]> {
+        let id = self.channel(channel)?.id;
+        Ok(self.control.channel_meter(id)?.peak_dbfs)
+    }
+
     pub fn output_peak_dbfs(&mut self, output: &str) -> Result<[f32; 2]> {
-        Ok(match *self.output(output)? {
+        Ok(match self.output(output)?.output {
             Output::Program => self.control.program_meter().peak_dbfs,
             Output::Aux(id) | Output::MixMinus { id, .. } => self.control.bus_meter(id)?.peak_dbfs,
         })
+    }
+
+    pub fn loudness(&mut self) -> Loudness {
+        self.control.program_meter().loudness
     }
 
     // Claude: covers what the engine meters by itself; the host measures the rest
@@ -216,7 +295,7 @@ impl Desk {
         let target = expectation.target.as_str();
         Ok(Some(match expectation.metric {
             Metric::Peak | Metric::Rms | Metric::Tone(_) => return Ok(None),
-            Metric::Dropped => match *self.output(target)? {
+            Metric::Dropped => match self.output(target)?.output {
                 Output::Program => self.control.program_meter().dropped_frames as f64,
                 Output::Aux(id) | Output::MixMinus { id, .. } => {
                     self.control.bus_meter(id)?.dropped_frames as f64
@@ -229,7 +308,7 @@ impl Desk {
                         expectation.metric
                     ));
                 }
-                let loudness = self.control.program_meter().loudness;
+                let loudness = self.loudness();
                 match expectation.metric {
                     Metric::Momentary => loudness.momentary_lufs,
                     Metric::ShortTerm => loudness.short_term_lufs,
@@ -237,13 +316,9 @@ impl Desk {
                     _ => loudness.max_true_peak_dbtp,
                 }
             }
-            Metric::InputPeak => {
-                let id = self.channel(target)?;
-                let peak = self.control.channel_meter(id)?.peak_dbfs;
-                pick(expectation.side, peak) as f64
-            }
+            Metric::InputPeak => pick(expectation.side, self.channel_peak_dbfs(target)?) as f64,
             Metric::Correction | Metric::Buffered | Metric::Underruns | Metric::Resyncs => {
-                if !self.channels.contains_key(target) {
+                if !self.has_channel(target) {
                     return Ok(None);
                 }
                 retime_metric(expectation.metric, &self.input_status(target)?)
@@ -252,7 +327,7 @@ impl Desk {
     }
 
     pub fn channel_line(&mut self, name: &str) -> Result<String> {
-        let id = self.channel(name)?;
+        let id = self.channel(name)?.id;
         let meter = self.control.channel_meter(id)?;
         Ok(format!(
             "{name:<14} input-peak {:>6} dBFS  {}",
@@ -262,7 +337,7 @@ impl Desk {
     }
 
     pub fn loudness_line(&mut self) -> String {
-        let loudness = self.control.program_meter().loudness;
+        let loudness = self.loudness();
         format!(
             "{:<14} momentary {} LUFS  short-term {} LUFS  integrated {} LUFS  true-peak {} dBTP",
             "",
@@ -273,17 +348,40 @@ impl Desk {
         )
     }
 
-    fn channel(&self, name: &str) -> Result<ChannelId> {
+    fn add_output(&mut self, name: &str, output: Output) {
+        self.outputs.push(OutputEntry {
+            name: name.to_string(),
+            output,
+            settings: BusSettings::default(),
+        });
+    }
+
+    fn channel(&self, name: &str) -> Result<&ChannelEntry> {
         self.channels
-            .get(name)
-            .copied()
+            .iter()
+            .find(|entry| entry.name == name)
             .ok_or_else(|| DeskError(format!("no channel named {name}")))
     }
 
-    fn output(&self, name: &str) -> Result<&Output> {
+    fn channel_mut(&mut self, name: &str) -> &mut ChannelEntry {
+        self.channels
+            .iter_mut()
+            .find(|entry| entry.name == name)
+            .expect("the caller looked the channel up")
+    }
+
+    fn output(&self, name: &str) -> Result<&OutputEntry> {
         self.outputs
-            .get(name)
+            .iter()
+            .find(|entry| entry.name == name)
             .ok_or_else(|| DeskError(format!("no output named {name}")))
+    }
+
+    fn output_mut(&mut self, name: &str) -> &mut OutputEntry {
+        self.outputs
+            .iter_mut()
+            .find(|entry| entry.name == name)
+            .expect("the caller looked the output up")
     }
 }
 
