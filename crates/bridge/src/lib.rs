@@ -10,7 +10,6 @@ pub use ring::{Reader, Writer, ring};
 
 #[derive(Clone, Debug)]
 pub struct RetimeSpec {
-    pub write_rate: u32,
     pub read_rate: u32,
     pub block_size: usize,
     pub latency: Duration,
@@ -42,14 +41,21 @@ impl fmt::Display for BridgeError {
 
 impl std::error::Error for BridgeError {}
 
-pub fn bridge(channels: usize, spec: &RetimeSpec) -> Result<(Writer, Retimer), BridgeError> {
+pub fn bridge(
+    channels: usize,
+    write_rate: u32,
+    spec: &RetimeSpec,
+) -> Result<(Writer, Retimer), BridgeError> {
     if channels == 0 {
         return Err(BridgeError::InvalidSpec(
             "a bridge needs at least one channel",
         ));
     }
-    let latency_frames = (spec.latency.as_secs_f64() * spec.write_rate as f64) as usize;
-    let capacity_frames = (4 * latency_frames).max(spec.write_rate as usize);
-    let (writer, reader) = ring(channels, capacity_frames);
+    if write_rate == 0 {
+        return Err(BridgeError::InvalidSpec("sample rates must be positive"));
+    }
+    let latency_frames = (spec.latency.as_secs_f64() * write_rate as f64) as usize;
+    let capacity_frames = (4 * latency_frames).max(write_rate as usize);
+    let (writer, reader) = ring(channels, write_rate, capacity_frames);
     Ok((writer, reader.retime(spec)?))
 }

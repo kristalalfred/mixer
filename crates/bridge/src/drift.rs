@@ -25,13 +25,10 @@ impl DriftController {
         // Claude: a correction of 0.0001 means consume 100 ppm faster than nominal.
         // The buffer fill integrates source_rate * (drift - correction), so a PI
         // controller with these gains places the closed-loop poles at LOOP_BANDWIDTH_HZ
-        // with DAMPING. The smoothing keeps the packet-rate sawtooth in the fill out of the
-        // ratio. Packet arrival is only seen at block granularity, which still leaves a
-        // slow wobble of a few hundred ppm with 20 ms packets; removing it needs arrival
-        // timestamps from the network side.
-        // Settling adopts the average fill after a start as the reference: playback starts
-        // just after a packet lands, so the average sits about half a packet lower, and
-        // correcting towards the start level would detune the input for several seconds.
+        // with DAMPING. The smoothing keeps timestamp jitter out of the ratio.
+        // Settling adopts the average fill after a start as the reference: the two sides
+        // stamp their audio from different points in their pipelines, so the fill carries
+        // a fixed offset that only the measurement itself reveals.
         let omega = TAU * LOOP_BANDWIDTH_HZ;
         let settle_blocks = (SETTLE_SECONDS / interval_seconds).ceil().max(1.0) as u32;
         Self {

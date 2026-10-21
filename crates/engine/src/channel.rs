@@ -3,6 +3,7 @@ use mixer_bridge::Retimer;
 use mixer_dsp::Ramp;
 use mixer_meter::PeakMeter;
 use mixer_strip::{Layout, Strip};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tap {
@@ -101,8 +102,8 @@ impl Channel {
         &self.input
     }
 
-    pub fn process(&mut self) {
-        self.input.read(&mut self.input_block);
+    pub fn process(&mut self, time: Duration) {
+        self.input.read(&mut self.input_block, time);
         let peak = self
             .strip
             .process(&self.input_block, &mut self.pre, &mut self.post);

@@ -68,7 +68,8 @@ pub fn new(config: EngineConfig) -> Result<(Engine, Control, Reader), ControlErr
     let (retired_sender, retired_receiver) =
         rtrb::RingBuffer::new(config.max_channels + config.max_buses);
     let (meter_input, meter_output) = triple_buffer::triple_buffer(&MeterFrame::new(&config));
-    let (program_writer, program_reader) = mixer_bridge::ring(2, config.output_capacity_frames());
+    let (program_writer, program_reader) =
+        mixer_bridge::ring(2, config.sample_rate, config.output_capacity_frames());
 
     let engine = Engine::new(
         &config,

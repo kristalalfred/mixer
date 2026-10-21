@@ -6,6 +6,7 @@ use crate::meters::{BusReading, ChannelReading, MeterFrame};
 use mixer_bridge::Writer;
 use mixer_meter::LoudnessMeter;
 use rtrb::{Consumer, Producer};
+use std::time::Duration;
 
 pub struct Engine {
     block_size: usize,
@@ -46,11 +47,11 @@ impl Engine {
         self.block_size
     }
 
-    pub fn process(&mut self) {
+    pub fn process(&mut self, time: Duration) {
         self.apply_commands();
 
         for channel in self.channels.iter_mut().flatten() {
-            channel.process();
+            channel.process(time);
         }
 
         self.program_sum.fill(0.0);
@@ -81,11 +82,11 @@ impl Engine {
                     }
                 }
             }
-            bus.output.finish(&mut bus.mix);
+            bus.output.finish(&mut bus.mix, time);
         }
 
         self.program_mix.copy_from_slice(&self.program_sum);
-        self.program.finish(&mut self.program_mix);
+        self.program.finish(&mut self.program_mix, time);
         self.loudness.process(&self.program_mix);
 
         self.publish_meters();

@@ -384,11 +384,13 @@ impl Mixer {
         for output in self.outputs.values_mut() {
             output.capture.start_window();
         }
-        for _ in 0..blocks {
+        for index in 0..blocks {
+            let start = self.elapsed_frames + (index * self.block) as u64;
+            let end = self.time(start + self.block as u64);
             for channel in self.channels.values_mut() {
-                channel.feed.advance(self.block);
+                channel.feed.advance(self.block, end);
             }
-            self.engine.process();
+            self.engine.process(self.time(start));
             for output in self.outputs.values_mut() {
                 output.capture.drain(&mut block);
             }
@@ -397,6 +399,10 @@ impl Mixer {
             output.capture.end_window(self.rate);
         }
         self.elapsed_frames += (blocks * self.block) as u64;
+    }
+
+    fn time(&self, frames: u64) -> Duration {
+        Duration::from_secs_f64(frames as f64 / self.rate as f64)
     }
 
     fn measure(&mut self, expectation: &Expectation) -> Result<f64> {

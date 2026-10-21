@@ -7,6 +7,7 @@ use rubato::{
     Adjustable, Async, FixedAsync, Indexing, Resampler, SincInterpolationParameters,
     SincInterpolationType, WindowFunction,
 };
+use std::time::Duration;
 
 const FADE_MS: u32 = 10;
 
@@ -27,13 +28,14 @@ pub struct Retimer {
 }
 
 pub(crate) fn build(reader: Reader, spec: &RetimeSpec) -> Result<Retimer, BridgeError> {
-    if spec.write_rate == 0 || spec.read_rate == 0 {
+    if spec.read_rate == 0 {
         return Err(BridgeError::InvalidSpec("sample rates must be positive"));
     }
     if spec.block_size == 0 {
         return Err(BridgeError::InvalidSpec("block size must be positive"));
     }
     let channels = reader.channels();
+    let write_rate = reader.rate();
     let parameters = SincInterpolationParameters {
         sinc_len: 128,
         f_cutoff: None,
@@ -42,7 +44,7 @@ pub(crate) fn build(reader: Reader, spec: &RetimeSpec) -> Result<Retimer, Bridge
         window: WindowFunction::BlackmanHarris2,
     };
     let resampler = Async::<f32>::new_sinc(
-        spec.read_rate as f64 / spec.write_rate as f64,
+        spec.read_rate as f64 / write_rate as f64,
         1.0 + 2.0 * MAX_CORRECTION,
         &parameters,
         spec.block_size,
@@ -52,7 +54,7 @@ pub(crate) fn build(reader: Reader, spec: &RetimeSpec) -> Result<Retimer, Bridge
     .map_err(BridgeError::Resampler)?;
 
     let input_max = resampler.input_frames_max();
-    let latency_frames = (spec.latency.as_secs_f64() * spec.write_rate as f64) as usize;
+    let latency_frames = (spec.latency.as_secs_f64() * write_rate as f64) as usize;
     let target_frames = latency_frames.max(2 * input_max);
     if reader.capacity_frames() < 4 * target_frames {
         return Err(BridgeError::InvalidSpec(
@@ -64,12 +66,12 @@ pub(crate) fn build(reader: Reader, spec: &RetimeSpec) -> Result<Retimer, Bridge
     Ok(Retimer {
         reader,
         resampler,
-        controller: DriftController::new(spec.write_rate as f64, block_seconds),
+        controller: DriftController::new(write_rate as f64, block_seconds),
         scratch: vec![0.0; input_max * channels],
         fade: Ramp::new(0.0, spec.read_rate * FADE_MS / 1000),
         channels,
         block_size: spec.block_size,
-        write_rate: spec.write_rate,
+        write_rate,
         target_frames,
         resync_frames: 2 * target_frames + input_max,
         running: false,
@@ -93,7 +95,7 @@ impl Retimer {
         }
     }
 
-    pub fn read(&mut self, out: &mut [f32]) {
+    pub fn read(&mut self, out: &mut [f32], time: Duration) {
         debug_assert_eq!(out.len(), self.block_size * self.channels);
         if !self.running && !self.try_start() {
             out.fill(0.0);
@@ -119,7 +121,7 @@ impl Retimer {
             self.controller.start();
             self.resyncs += 1;
         }
-        let correction = self.controller.update(self.buffered_frames() as f64);
+        let correction = self.controller.update(self.reader.fill_at(time));
         let _ = self
             .resampler
             .set_resample_ratio_relative(1.0 / (1.0 + correction), true);

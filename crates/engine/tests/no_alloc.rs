@@ -1,5 +1,6 @@
 use assert_no_alloc::{AllocDisabler, assert_no_alloc, violation_count};
 use mixer_engine::{ChannelSpec, EngineConfig, Layout, Reader, Tap, Writer};
+use std::time::Duration;
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
@@ -7,10 +8,10 @@ static ALLOCATOR: AllocDisabler = AllocDisabler;
 const RATE: u32 = 48_000;
 const BLOCK: usize = 48;
 
-fn feed(writers: &mut [Writer], frames: usize) {
+fn feed(writers: &mut [Writer], frames: usize, time: Duration) {
     for writer in writers {
         let samples = vec![0.25; frames * writer.channels()];
-        writer.push(&samples);
+        writer.push(&samples, time);
     }
 }
 
@@ -36,7 +37,7 @@ fn processing_never_allocates() {
 
     let mut writers = vec![host_writer, guest_writer];
     let mut readers = vec![program, aux_reader, minus_reader];
-    feed(&mut writers, RATE as usize / 25);
+    feed(&mut writers, RATE as usize / 25, Duration::ZERO);
 
     for block in 0..3_000 {
         match block {
@@ -59,8 +60,9 @@ fn processing_never_allocates() {
             }
             _ => {}
         }
-        feed(&mut writers, BLOCK);
-        assert_no_alloc(|| engine.process());
+        let time = Duration::from_secs_f64((block * BLOCK) as f64 / RATE as f64);
+        feed(&mut writers, BLOCK, time);
+        assert_no_alloc(|| engine.process(time));
         drain(&mut readers);
         control.program_meter();
     }

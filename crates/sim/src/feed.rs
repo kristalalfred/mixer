@@ -24,6 +24,7 @@ pub(crate) struct Feed {
     packet_frames: usize,
     owed_frames: f64,
     pending: Vec<f32>,
+    now: Duration,
     running: bool,
 }
 
@@ -47,11 +48,13 @@ impl Feed {
             }),
             owed_frames: 0.0,
             pending: Vec::new(),
+            now: Duration::ZERO,
             running: true,
         }
     }
 
-    pub fn advance(&mut self, engine_frames: usize) {
+    pub fn advance(&mut self, engine_frames: usize, now: Duration) {
+        self.now = now;
         if !self.running {
             return;
         }
@@ -66,8 +69,9 @@ impl Feed {
             self.flush();
         } else {
             let packet = self.packet_frames * channels;
+            let started = self.started(self.packet_frames);
             while self.pending.len() >= packet {
-                self.writer.push(&self.pending[..packet]);
+                self.writer.push(&self.pending[..packet], started);
                 self.pending.drain(..packet);
             }
         }
@@ -93,8 +97,14 @@ impl Feed {
     }
 
     fn flush(&mut self) {
-        self.writer.push(&self.pending);
+        let started = self.started(self.pending.len() / self.writer.channels());
+        self.writer.push(&self.pending, started);
         self.pending.clear();
+    }
+
+    fn started(&self, frames: usize) -> Duration {
+        self.now
+            .saturating_sub(Duration::from_secs_f64(frames as f64 / self.source_rate))
     }
 
     fn generate(&mut self, frames: usize) {

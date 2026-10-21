@@ -107,13 +107,13 @@ impl Control {
         self.reclaim();
         let slot = free_slot(&self.channel_slots)?;
         let retime = RetimeSpec {
-            write_rate: spec.source_rate,
             read_rate: self.config.sample_rate,
             block_size: self.config.block_size,
             latency: spec.latency,
         };
         let (writer, stage) =
-            mixer_bridge::bridge(spec.layout.channels(), &retime).map_err(ControlError::Bridge)?;
+            mixer_bridge::bridge(spec.layout.channels(), spec.source_rate, &retime)
+                .map_err(ControlError::Bridge)?;
         let channel = Box::new(Channel::new(stage, spec.layout, &self.config));
         self.send(Command::InsertChannel { slot, channel })?;
 
@@ -256,7 +256,11 @@ impl Control {
 
     fn add_bus(&mut self, kind: BusKind) -> Result<(BusId, Reader), ControlError> {
         let slot = free_slot(&self.bus_slots)?;
-        let (writer, reader) = mixer_bridge::ring(2, self.config.output_capacity_frames());
+        let (writer, reader) = mixer_bridge::ring(
+            2,
+            self.config.sample_rate,
+            self.config.output_capacity_frames(),
+        );
         let bus = Box::new(Bus::new(kind, writer, &self.config));
         self.send(Command::InsertBus { slot, bus })?;
 

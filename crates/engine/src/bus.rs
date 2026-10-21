@@ -3,6 +3,7 @@ use crate::message::BusChange;
 use mixer_bridge::Writer;
 use mixer_dsp::Ramp;
 use mixer_meter::{PeakMeter, block_peak};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BusKind {
@@ -51,14 +52,14 @@ impl BusOutput {
         }
     }
 
-    pub fn finish(&mut self, mix: &mut [f32]) {
+    pub fn finish(&mut self, mix: &mut [f32], time: Duration) {
         for [left, right] in mix.as_chunks_mut::<2>().0 {
             let gain = self.fader.advance() * self.on.advance();
             *left *= gain;
             *right *= gain;
         }
         self.peak.update(block_peak(mix));
-        self.writer.push(mix);
+        self.writer.push(mix, time);
     }
 
     pub fn peak(&self) -> [f32; 2] {

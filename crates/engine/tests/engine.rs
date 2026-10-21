@@ -3,6 +3,7 @@ use mixer_engine::{
     Writer,
 };
 use std::f64::consts::TAU;
+use std::time::Duration;
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 48;
@@ -12,6 +13,7 @@ struct Source {
     hz: f64,
     amplitude: f32,
     phase: f64,
+    written: usize,
 }
 
 impl Source {
@@ -27,8 +29,13 @@ impl Source {
             self.phase = (self.phase + TAU * self.hz / RATE as f64) % TAU;
             samples.extend(std::iter::repeat_n(value, channels));
         }
-        self.writer.push(&samples);
+        self.writer.push(&samples, frames_to_time(self.written));
+        self.written += frames;
     }
+}
+
+fn frames_to_time(frames: usize) -> Duration {
+    Duration::from_secs_f64(frames as f64 / RATE as f64)
 }
 
 struct Captured {
@@ -41,6 +48,7 @@ struct Rig {
     control: Control,
     sources: Vec<Source>,
     outputs: Vec<Captured>,
+    elapsed: usize,
 }
 
 const PROGRAM: usize = 0;
@@ -53,6 +61,7 @@ impl Rig {
             control,
             sources: Vec::new(),
             outputs: Vec::new(),
+            elapsed: 0,
         };
         rig.listen(program);
         rig
@@ -68,6 +77,7 @@ impl Rig {
             hz,
             amplitude,
             phase: 0.0,
+            written: self.elapsed,
         };
         source.push(RATE as usize / 50);
         self.sources.push(source);
@@ -88,7 +98,8 @@ impl Rig {
             for source in &mut self.sources {
                 source.push(BLOCK);
             }
-            self.engine.process();
+            self.engine.process(frames_to_time(self.elapsed));
+            self.elapsed += BLOCK;
             for output in &mut self.outputs {
                 let frames = output.reader.read(&mut block);
                 output.samples.extend_from_slice(&block[..frames * 2]);
