@@ -8,7 +8,7 @@ const USAGE: &str = "\
 usage: mixer <script>    run a script
        mixer -           read commands from stdin
 
-engine [rate <hz>] [block <frames>] [channels <n>] [buses <n>]
+engine [rate <hz>] [block <frames>] [channels <n>] [buses <n>] [period <time>]
 channel <name> mono|stereo <source> [rate <hz>] [drift <ppm>] [latency <time>] [packet <time>]
         source: tone <hz> <dbfs> | wav <path> | silence
 aux <name>
@@ -21,6 +21,7 @@ pan <channel> <-1..1>
 program <channel> on|off
 send <channel> <aux> <db> pre|post
 source <channel> stop | start | drift <ppm> | burst <time>
+play <output> [rate <hz>] [drift <ppm>] [period <time>] [latency <time>]
 run <time>
 record <output> <path>
 meter [<name>]
@@ -28,7 +29,8 @@ expect <name>[.left|.right] <metric> <|<=|>|>=|== <value>
 expect <name>[.left|.right] <metric> ~ <value> within <tolerance>
         outputs:  peak rms tone <hz> dropped
         program:  momentary short-term integrated true-peak
-        channels: input-peak correction buffered underruns resyncs
+        channels and played outputs: correction buffered underruns resyncs
+        channels: input-peak
 echo <text>
 
 Times take a unit (2s, 250ms). Levels in dB accept -inf.

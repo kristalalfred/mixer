@@ -1,6 +1,6 @@
 use crate::{
-    ChannelDecl, Command, Comparison, EngineSettings, Expectation, Layout, Metric, Side, Signal,
-    SourceChange, Tap,
+    ChannelDecl, Command, Comparison, EngineSettings, Expectation, Layout, Metric, PlayDecl, Side,
+    Signal, SourceChange, Tap,
 };
 use std::fmt;
 use std::path::PathBuf;
@@ -31,11 +31,31 @@ pub fn parse_line(line: &str) -> Result<Option<Command>> {
     {
         return Ok(Some(Command::Echo(text.trim().to_string())));
     }
-    let words: Vec<&str> = line.split_whitespace().collect();
+    let words = split_words(line)?;
     if words.is_empty() {
         return Ok(None);
     }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
     parse_words(&words).map(Some)
+}
+
+fn split_words(line: &str) -> Result<Vec<String>> {
+    let mut words = Vec::new();
+    let mut rest = line.trim_start();
+    while !rest.is_empty() {
+        let (word, after) = if let Some(quoted) = rest.strip_prefix('"') {
+            let Some(end) = quoted.find('"') else {
+                return error("a quoted name is missing its closing quote");
+            };
+            (&quoted[..end], &quoted[end + 1..])
+        } else {
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            (&rest[..end], &rest[end..])
+        };
+        words.push(word.to_string());
+        rest = after.trim_start();
+    }
+    Ok(words)
 }
 
 fn parse_words(words: &[&str]) -> Result<Command> {
@@ -92,6 +112,7 @@ fn parse_words(words: &[&str]) -> Result<Command> {
                 _ => return error("expected `stop`, `start`, `drift <ppm>` or `burst <duration>`"),
             },
         },
+        ["play", output, rest @ ..] => Command::Play(play(output, rest)?),
         ["run", length] => Command::Run(duration(length)?),
         ["record", output, path] => Command::Record {
             output: output.to_string(),
@@ -112,9 +133,10 @@ fn engine_settings(words: &[&str]) -> Result<EngineSettings> {
             ["block", value] => settings.block = Some(number(value)?),
             ["channels", value] => settings.channels = Some(number(value)?),
             ["buses", value] => settings.buses = Some(number(value)?),
+            ["period", length] => settings.period = Some(duration(length)?),
             _ => {
                 return error(format!(
-                    "expected `rate`, `block`, `channels` or `buses` with a value, got `{}`",
+                    "expected `rate`, `block`, `channels`, `buses` or `period` with a value, got `{}`",
                     pair.join(" ")
                 ));
             }
@@ -166,6 +188,38 @@ fn channel(name: &str, layout: &str, words: &[&str]) -> Result<ChannelDecl> {
     }
     Ok(decl)
 }
+
+fn play(output: &str, words: &[&str]) -> Result<PlayDecl> {
+    let (device, options) = match words {
+        [first, rest @ ..] if !PLAY_OPTIONS.contains(first) => (Some(first.to_string()), rest),
+        _ => (None, words),
+    };
+    let mut decl = PlayDecl {
+        output: output.to_string(),
+        device,
+        rate: None,
+        drift_ppm: 0.0,
+        period: None,
+        latency: None,
+    };
+    for pair in options.chunks(2) {
+        match pair {
+            ["rate", hz] => decl.rate = Some(number(hz)?),
+            ["drift", ppm] => decl.drift_ppm = number(ppm)?,
+            ["period", length] => decl.period = Some(duration(length)?),
+            ["latency", length] => decl.latency = Some(duration(length)?),
+            _ => {
+                return error(format!(
+                    "expected `rate`, `drift`, `period` or `latency` with a value, got `{}`",
+                    pair.join(" ")
+                ));
+            }
+        }
+    }
+    Ok(decl)
+}
+
+const PLAY_OPTIONS: [&str; 4] = ["rate", "drift", "period", "latency"];
 
 fn expectation(target: &str, words: &[&str]) -> Result<Expectation> {
     let (target, side) = match target.rsplit_once('.') {
@@ -282,6 +336,33 @@ mod tests {
                 packet: Some(Duration::from_millis(20)),
             })
         );
+    }
+
+    #[test]
+    fn reads_a_play_with_a_quoted_device_or_simulated_clock() {
+        assert_eq!(
+            parse(r#"play program "MacBook Pro Speakers" latency 30ms"#),
+            Command::Play(PlayDecl {
+                output: "program".into(),
+                device: Some("MacBook Pro Speakers".into()),
+                rate: None,
+                drift_ppm: 0.0,
+                period: None,
+                latency: Some(Duration::from_millis(30)),
+            })
+        );
+        assert_eq!(
+            parse("play monitor rate 44100 drift -80 period 10ms"),
+            Command::Play(PlayDecl {
+                output: "monitor".into(),
+                device: None,
+                rate: Some(44_100),
+                drift_ppm: -80.0,
+                period: Some(Duration::from_millis(10)),
+                latency: None,
+            })
+        );
+        assert!(parse_line(r#"play program "Speakers"#).is_err());
     }
 
     #[test]

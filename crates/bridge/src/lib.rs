@@ -5,7 +5,7 @@ mod ring;
 use std::fmt;
 use std::time::Duration;
 
-pub use retimer::Retimer;
+pub use retimer::{Retimer, StatusHandle};
 pub use ring::{Reader, Writer, ring};
 
 #[derive(Clone, Debug)]
@@ -57,5 +57,6 @@ pub fn bridge(
     let latency_frames = (spec.latency.as_secs_f64() * write_rate as f64) as usize;
     let capacity_frames = (4 * latency_frames).max(write_rate as usize);
     let (writer, reader) = ring(channels, write_rate, capacity_frames);
-    Ok((writer, reader.retime(spec)?))
+    let retimer = reader.retime(spec).map_err(|(_, error)| error)?;
+    Ok((writer, retimer))
 }

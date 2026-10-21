@@ -229,3 +229,58 @@ fn holds_a_steady_correction_between_two_bursty_clocks() {
     assert_eq!((status.underruns, status.resyncs), (0, 0));
     assert!(worst < 5.0, "correction strayed {worst} ppm from the drift");
 }
+
+#[test]
+fn feeds_a_device_with_its_own_rate_period_and_clock() {
+    const WRITE_PERIOD: usize = 512;
+    const DEVICE_RATE: u32 = 44_100;
+    const CALLBACK: usize = 441;
+    let (mut writer, reader) = mixer_bridge::ring(2, ENGINE_RATE, ENGINE_RATE as usize);
+    let mut device = reader
+        .retime(&RetimeSpec {
+            read_rate: DEVICE_RATE,
+            block_size: BLOCK,
+            latency: Duration::from_millis(30),
+        })
+        .unwrap();
+    let status = device.status_handle();
+    let device_ppm = -80.0;
+    let write_period = WRITE_PERIOD as f64 / ENGINE_RATE as f64;
+    let read_period = CALLBACK as f64 / (DEVICE_RATE as f64 * (1.0 + device_ppm * 1e-6));
+    let mut phase = 0.0f64;
+    let mut burst = vec![0.0f32; WRITE_PERIOD * 2];
+    let mut callback = vec![0.0f32; CALLBACK * 2];
+    let mut heard: Vec<f32> = Vec::new();
+    let (mut next_write, mut next_read) = (0.0, 0.0042);
+    while next_read < 60.0 {
+        if next_write <= next_read {
+            for frame in burst.as_chunks_mut::<2>().0 {
+                frame.fill((0.5 * phase.sin()) as f32);
+                phase = (phase + TAU * 1000.0 / ENGINE_RATE as f64) % TAU;
+            }
+            writer.push(&burst, at(next_write));
+            next_write += write_period;
+            continue;
+        }
+        device.read(&mut callback, at(next_read + 0.01));
+        if next_read > 59.0 {
+            heard.extend(callback.iter().step_by(2));
+        }
+        next_read += read_period;
+    }
+    let status = status.status();
+    assert!(status.running);
+    assert_eq!((status.underruns, status.resyncs), (0, 0));
+    assert!(
+        (status.correction_ppm + device_ppm as f32).abs() < 2.0,
+        "{status:?}"
+    );
+    let rising_crossings = heard
+        .windows(2)
+        .filter(|pair| pair[0] < 0.0 && pair[1] >= 0.0)
+        .count();
+    assert!(
+        (999..=1001).contains(&rising_crossings),
+        "{rising_crossings}"
+    );
+}

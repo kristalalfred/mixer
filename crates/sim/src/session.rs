@@ -1,9 +1,11 @@
-use crate::capture::{Capture, Recording};
+use crate::capture::{Capture, Device, Recording};
+use crate::feed::at;
 use crate::feed::{Feed, Signal};
 use crate::wav;
-use mixer_engine::{BusId, ChannelId, ChannelSpec, Control, Engine, EngineConfig};
+use mixer_engine::{BusId, ChannelId, ChannelSpec, Control, Engine, EngineConfig, RetimeStatus};
 use mixer_script::{
-    ChannelDecl, Command, EngineSettings, Expectation, Layout, Metric, Side, SourceChange, Tap,
+    ChannelDecl, Command, EngineSettings, Expectation, Layout, Metric, PlayDecl, Side,
+    SourceChange, Tap,
 };
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -11,6 +13,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const PROGRAM: &str = "program";
+const DEVICE_PERIOD: Duration = Duration::from_millis(10);
+const DEVICE_LATENCY: Duration = Duration::from_millis(30);
 
 #[derive(Debug)]
 pub struct SessionError(String);
@@ -59,7 +63,10 @@ struct Mixer {
     control: Control,
     rate: u32,
     block: usize,
-    elapsed_frames: u64,
+    period_frames: u64,
+    now_frames: u64,
+    ticks: u64,
+    produced: u64,
     channels: BTreeMap<String, ChannelState>,
     outputs: BTreeMap<String, OutputState>,
 }
@@ -148,6 +155,7 @@ impl Session {
                     SourceChange::Burst(length) => feed.burst(*length),
                 }
             }
+            Command::Play(decl) => self.mixer()?.play(decl)?,
             Command::Run(length) => self.mixer()?.run(*length),
             Command::Record { output, path } => {
                 let replaced = self
@@ -175,7 +183,6 @@ impl Session {
     }
 
     pub fn finish(&mut self) -> Result<Vec<PathBuf>> {
-        let rate = self.rate();
         let mut recordings = std::mem::take(&mut self.finished);
         if let Some(mixer) = &mut self.mixer {
             recordings.extend(
@@ -187,30 +194,32 @@ impl Session {
         }
         let mut written = Vec::new();
         for recording in recordings {
-            wav::write_stereo(&recording.path, rate, &recording.samples)?;
+            wav::write_stereo(&recording.path, recording.rate, &recording.samples)?;
             written.push(recording.path);
         }
         Ok(written)
     }
 
-    fn rate(&self) -> u32 {
-        self.mixer
-            .as_ref()
-            .map_or_else(|| config(&self.settings).sample_rate, |mixer| mixer.rate)
-    }
-
     fn mixer(&mut self) -> Result<&mut Mixer> {
         if self.mixer.is_none() {
-            self.mixer = Some(Mixer::new(config(&self.settings))?);
+            self.mixer = Some(Mixer::new(&self.settings)?);
         }
         Ok(self.mixer.as_mut().expect("created above"))
     }
 }
 
 impl Mixer {
-    fn new(config: EngineConfig) -> Result<Self> {
+    fn new(settings: &EngineSettings) -> Result<Self> {
+        let config = config(settings);
         let rate = config.sample_rate;
         let block = config.block_size;
+        let period_frames = match settings.period {
+            Some(period) => (period.as_secs_f64() * rate as f64).round() as u64,
+            None => block as u64,
+        };
+        if period_frames == 0 {
+            return error("the engine period has to be at least one frame");
+        }
         let (engine, control, program) = mixer_engine::new(config)?;
         let mut outputs = BTreeMap::new();
         outputs.insert(
@@ -225,7 +234,10 @@ impl Mixer {
             control,
             rate,
             block,
-            elapsed_frames: 0,
+            period_frames,
+            now_frames: 0,
+            ticks: 0,
+            produced: 0,
             channels: BTreeMap::new(),
             outputs,
         })
@@ -286,14 +298,8 @@ impl Mixer {
             spec.latency = latency;
         }
         let (id, writer) = self.control.add_channel(spec)?;
-        let feed = Feed::new(
-            writer,
-            signal,
-            source_rate,
-            self.rate,
-            decl.drift_ppm,
-            decl.packet,
-        );
+        let now = self.seconds(self.now_frames);
+        let feed = Feed::new(writer, signal, decl.drift_ppm, decl.packet, now);
         self.channels
             .insert(decl.name.clone(), ChannelState { id, feed });
         Ok(())
@@ -378,31 +384,89 @@ impl Mixer {
         Ok(())
     }
 
+    fn play(&mut self, decl: &PlayDecl) -> Result<()> {
+        if let Some(device) = &decl.device {
+            return error(format!(
+                "the simulator plays on simulated devices, so leave out \"{device}\""
+            ));
+        }
+        let rate = decl.rate.unwrap_or(self.rate);
+        let period = decl.period.unwrap_or(DEVICE_PERIOD);
+        let period_frames = (period.as_secs_f64() * rate as f64).round() as usize;
+        if period_frames == 0 {
+            return error("a device period has to be at least one frame");
+        }
+        let device = Device {
+            rate,
+            drift_ppm: decl.drift_ppm,
+            period_frames,
+            latency: decl.latency.unwrap_or(DEVICE_LATENCY),
+            start: self.seconds(self.now_frames),
+        };
+        let name = decl.output.as_str();
+        if self.output(name)?.capture.is_played() {
+            return error(format!("{name} is already playing"));
+        }
+        let OutputState { kind, capture } = self.outputs.remove(name).expect("checked above");
+        let (capture, outcome) = match capture.play(device, self.block) {
+            Ok(capture) => (capture, Ok(())),
+            Err(refused) => {
+                let (capture, cause) = *refused;
+                (capture, error(format!("cannot play {name}: {cause}")))
+            }
+        };
+        self.outputs
+            .insert(name.to_string(), OutputState { kind, capture });
+        outcome
+    }
+
     fn run(&mut self, length: Duration) {
-        let blocks = (length.as_secs_f64() * self.rate as f64 / self.block as f64).round() as usize;
-        let mut block = vec![0.0; self.block * 2];
+        let end = self.now_frames + (length.as_secs_f64() * self.rate as f64).round() as u64;
+        let end_seconds = self.seconds(end);
         for output in self.outputs.values_mut() {
             output.capture.start_window();
         }
-        for index in 0..blocks {
-            let start = self.elapsed_frames + (index * self.block) as u64;
-            let end = self.time(start + self.block as u64);
-            for channel in self.channels.values_mut() {
-                channel.feed.advance(self.block, end);
-            }
-            self.engine.process(self.time(start));
-            for output in self.outputs.values_mut() {
-                output.capture.drain(&mut block);
+        loop {
+            let master = self.ticks * self.period_frames;
+            let device = self
+                .outputs
+                .iter()
+                .filter_map(|(name, output)| Some((output.capture.next_tick()?, name)))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(time, name)| (time, name.clone()));
+            match device {
+                Some((time, name)) if time < end_seconds && time < self.seconds(master) => {
+                    let output = self.outputs.get_mut(&name).expect("found above");
+                    output.capture.tick();
+                }
+                _ if master < end => self.tick(),
+                _ => break,
             }
         }
         for output in self.outputs.values_mut() {
-            output.capture.end_window(self.rate);
+            output.capture.end_window();
         }
-        self.elapsed_frames += (blocks * self.block) as u64;
+        self.now_frames = end;
     }
 
-    fn time(&self, frames: u64) -> Duration {
-        Duration::from_secs_f64(frames as f64 / self.rate as f64)
+    fn tick(&mut self) {
+        let master = self.ticks * self.period_frames;
+        let now = self.seconds(master);
+        for channel in self.channels.values_mut() {
+            channel.feed.advance_to(now);
+        }
+        while self.produced < master + self.period_frames {
+            self.engine.process(at(self.seconds(self.produced)));
+            self.produced += self.block as u64;
+        }
+        for output in self.outputs.values_mut() {
+            output.capture.drain();
+        }
+        self.ticks += 1;
+    }
+
+    fn seconds(&self, frames: u64) -> f64 {
+        frames as f64 / self.rate as f64
     }
 
     fn measure(&mut self, expectation: &Expectation) -> Result<f64> {
@@ -411,7 +475,7 @@ impl Mixer {
         Ok(match expectation.metric {
             Metric::Peak => self.output(target)?.capture.peak_dbfs(side),
             Metric::Rms => self.output(target)?.capture.rms_dbfs(side),
-            Metric::Tone(hz) => self.output(target)?.capture.tone_dbfs(side, hz, self.rate),
+            Metric::Tone(hz) => self.output(target)?.capture.tone_dbfs(side, hz),
             Metric::Dropped => match self.output(target)?.kind {
                 OutputKind::Program => self.control.program_meter().dropped_frames as f64,
                 OutputKind::Aux(id) | OutputKind::MixMinus { id, .. } => {
@@ -433,30 +497,39 @@ impl Mixer {
                     _ => loudness.max_true_peak_dbtp,
                 }
             }
-            Metric::InputPeak
-            | Metric::Correction
-            | Metric::Buffered
-            | Metric::Underruns
-            | Metric::Resyncs => {
+            Metric::InputPeak => {
                 let id = self.channel(target)?.id;
-                let meter = self.control.channel_meter(id)?;
+                let peak = self.control.channel_meter(id)?.peak_dbfs;
+                match side {
+                    Side::Both => peak[0].max(peak[1]) as f64,
+                    Side::Left => peak[0] as f64,
+                    Side::Right => peak[1] as f64,
+                }
+            }
+            Metric::Correction | Metric::Buffered | Metric::Underruns | Metric::Resyncs => {
+                let status = self.retime_status(target)?;
                 match expectation.metric {
-                    Metric::InputPeak => match side {
-                        Side::Both => meter.peak_dbfs[0].max(meter.peak_dbfs[1]) as f64,
-                        Side::Left => meter.peak_dbfs[0] as f64,
-                        Side::Right => meter.peak_dbfs[1] as f64,
-                    },
-                    Metric::Correction => meter.input.correction_ppm as f64,
-                    Metric::Buffered => meter.input.buffered_ms as f64,
-                    Metric::Underruns => meter.input.underruns as f64,
-                    _ => meter.input.resyncs as f64,
+                    Metric::Correction => status.correction_ppm as f64,
+                    Metric::Buffered => status.buffered_ms as f64,
+                    Metric::Underruns => status.underruns as f64,
+                    _ => status.resyncs as f64,
                 }
             }
         })
     }
 
+    fn retime_status(&mut self, name: &str) -> Result<RetimeStatus> {
+        if let Some(channel) = self.channels.get(name) {
+            return Ok(self.control.channel_meter(channel.id)?.input);
+        }
+        self.output(name)?
+            .capture
+            .retime_status()
+            .ok_or_else(|| SessionError(format!("{name} is not played on a device")))
+    }
+
     fn meter(&mut self, name: Option<&str>) -> Result<String> {
-        let mut text = format!("t={:.3} s", self.elapsed_frames as f64 / self.rate as f64);
+        let mut text = format!("t={:.3} s", self.seconds(self.now_frames));
         let channels: Vec<String> = match name {
             Some(name) if self.channels.contains_key(name) => vec![name.to_string()],
             Some(name) => {
@@ -491,8 +564,20 @@ impl Mixer {
                 "\n{name:<14} peak {:>6} dBFS  rms {:>6} dBFS  over the last {:.1} s",
                 show(output.capture.peak_dbfs(Side::Both)),
                 show(output.capture.rms_dbfs(Side::Both)),
-                output.capture.window_seconds(self.rate),
+                output.capture.window_seconds(),
             );
+            if let Some(status) = output.capture.retime_status() {
+                let _ = write!(
+                    text,
+                    "\n{:<14} played {:<7}  buffered {:5.1} ms  correction {:+7.1} ppm  underruns {}  resyncs {}",
+                    "",
+                    if status.running { "running" } else { "waiting" },
+                    status.buffered_ms,
+                    status.correction_ppm,
+                    status.underruns,
+                    status.resyncs,
+                );
+            }
             if let OutputKind::Program = output.kind {
                 let loudness = self.control.program_meter().loudness;
                 let _ = write!(

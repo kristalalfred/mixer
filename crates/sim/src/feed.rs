@@ -19,12 +19,13 @@ pub(crate) struct Feed {
     writer: Writer,
     signal: Signal,
     source_rate: f64,
-    engine_rate: f64,
     drift_ppm: f64,
     packet_frames: usize,
     owed_frames: f64,
     pending: Vec<f32>,
-    now: Duration,
+    pending_since: f64,
+    next_frame: f64,
+    now: f64,
     running: bool,
 }
 
@@ -32,52 +33,63 @@ impl Feed {
     pub fn new(
         writer: Writer,
         signal: Signal,
-        source_rate: u32,
-        engine_rate: u32,
         drift_ppm: f64,
         packet: Option<Duration>,
+        now: f64,
     ) -> Self {
+        let source_rate = writer.rate() as f64;
         Self {
             writer,
             signal,
-            source_rate: source_rate as f64,
-            engine_rate: engine_rate as f64,
+            source_rate,
             drift_ppm,
             packet_frames: packet.map_or(0, |packet| {
-                (packet.as_secs_f64() * source_rate as f64).round() as usize
+                (packet.as_secs_f64() * source_rate).round() as usize
             }),
             owed_frames: 0.0,
             pending: Vec::new(),
-            now: Duration::ZERO,
+            pending_since: now,
+            next_frame: now,
+            now,
             running: true,
         }
     }
 
-    pub fn advance(&mut self, engine_frames: usize, now: Duration) {
-        self.now = now;
+    pub fn advance_to(&mut self, now: f64) {
+        let since = std::mem::replace(&mut self.now, now);
         if !self.running {
+            self.next_frame = now;
             return;
         }
-        self.owed_frames += engine_frames as f64 * self.source_rate * (1.0 + self.drift_ppm * 1e-6)
-            / self.engine_rate;
+        if now <= since {
+            return;
+        }
+        if self.pending.is_empty() {
+            self.pending_since = self.next_frame;
+        }
+        self.owed_frames += (now - since) * self.clock_rate();
         let frames = self.owed_frames.floor() as usize;
         self.owed_frames -= frames as f64;
         self.generate(frames);
+        self.next_frame += frames as f64 / self.clock_rate();
 
-        let channels = self.writer.channels();
         if self.packet_frames == 0 {
             self.flush();
-        } else {
-            let packet = self.packet_frames * channels;
-            let started = self.started(self.packet_frames);
-            while self.pending.len() >= packet {
-                self.writer.push(&self.pending[..packet], started);
-                self.pending.drain(..packet);
-            }
+            return;
+        }
+        let packet = self.packet_frames * self.writer.channels();
+        while self.pending.len() >= packet {
+            self.writer
+                .push(&self.pending[..packet], at(self.pending_since));
+            self.pending.drain(..packet);
+            self.pending_since += self.packet_frames as f64 / self.clock_rate();
         }
     }
 
     pub fn burst(&mut self, length: Duration) {
+        if self.pending.is_empty() {
+            self.pending_since = self.now;
+        }
         self.generate((length.as_secs_f64() * self.source_rate).round() as usize);
         self.flush();
     }
@@ -96,15 +108,15 @@ impl Feed {
         self.drift_ppm = ppm;
     }
 
-    fn flush(&mut self) {
-        let started = self.started(self.pending.len() / self.writer.channels());
-        self.writer.push(&self.pending, started);
-        self.pending.clear();
+    fn clock_rate(&self) -> f64 {
+        self.source_rate * (1.0 + self.drift_ppm * 1e-6)
     }
 
-    fn started(&self, frames: usize) -> Duration {
-        self.now
-            .saturating_sub(Duration::from_secs_f64(frames as f64 / self.source_rate))
+    fn flush(&mut self) {
+        if !self.pending.is_empty() {
+            self.writer.push(&self.pending, at(self.pending_since));
+            self.pending.clear();
+        }
     }
 
     fn generate(&mut self, frames: usize) {
@@ -131,4 +143,8 @@ impl Feed {
                 .resize(self.pending.len() + frames * channels, 0.0),
         }
     }
+}
+
+pub(crate) fn at(seconds: f64) -> Duration {
+    Duration::from_secs_f64(seconds.max(0.0))
 }

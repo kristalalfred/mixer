@@ -27,6 +27,7 @@ pub fn ring(channels: usize, rate: u32, capacity_frames: usize) -> (Writer, Read
     )
 }
 
+#[derive(Debug)]
 pub struct Writer {
     producer: Producer<f32>,
     channels: usize,
@@ -63,6 +64,7 @@ impl Writer {
     }
 }
 
+#[derive(Debug)]
 pub struct Reader {
     consumer: Consumer<f32>,
     channels: usize,
@@ -99,7 +101,7 @@ impl Reader {
         frames
     }
 
-    pub fn retime(self, spec: &RetimeSpec) -> Result<Retimer, BridgeError> {
+    pub fn retime(self, spec: &RetimeSpec) -> Result<Retimer, (Reader, BridgeError)> {
         retimer::build(self, spec)
     }
 

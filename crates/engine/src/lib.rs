@@ -19,7 +19,7 @@ use meters::MeterFrame;
 
 const RAMP_MS: u32 = 10;
 const COMMAND_CAPACITY: usize = 1024;
-const OUTPUT_BUFFER_MS: u32 = 200;
+const OUTPUT_BUFFER_MS: u32 = 1000;
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {

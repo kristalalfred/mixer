@@ -1,0 +1,28 @@
+# A desktop setup: the engine runs in a sound card's 10 ms callbacks, the sources
+# arrive in other devices' callbacks, and the outputs play on devices with their own
+# rates and clocks. Correction on an output is how much faster than nominal its
+# device takes the engine's audio, so a device running slow shows a positive value.
+engine period 10ms
+channel mic mono tone 220 -12 packet 10ms latency 30ms drift 40
+channel music stereo tone 440 -18 rate 44100 packet 11.61ms latency 30ms drift -25
+channel call mono tone 330 -12 packet 10ms latency 30ms drift 110
+mixminus call
+
+play program rate 44100 drift -90 period 11.61ms latency 40ms
+play minus-call drift 60 period 10ms latency 30ms
+run 60s
+
+meter
+expect mic correction ~ 40 within 1
+expect music correction ~ -25 within 1
+expect call correction ~ 110 within 1
+expect program correction ~ 90 within 1
+expect minus-call correction ~ -60 within 1
+expect program underruns == 0
+expect program resyncs == 0
+expect minus-call underruns == 0
+expect program tone 220 ~ -15 within 0.1
+expect program tone 440 ~ -18 within 0.1
+expect program tone 330 ~ -15 within 0.1
+expect minus-call tone 220 ~ -15 within 0.1
+expect minus-call tone 330 < -90

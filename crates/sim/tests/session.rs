@@ -94,3 +94,63 @@ fn recordings_are_written_when_the_session_finishes() {
     assert_eq!(reader.duration(), 12_000);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn a_refused_play_leaves_the_output_as_it_was() {
+    let mut session = Session::new();
+    script(&mut session, "channel host stereo tone 1000 -6");
+    assert_eq!(
+        execute(&mut session, r#"play program "MacBook Pro Speakers""#),
+        Err(
+            "the simulator plays on simulated devices, so leave out \"MacBook Pro Speakers\""
+                .into()
+        )
+    );
+    assert_eq!(
+        execute(&mut session, "play program latency 2s"),
+        Err(
+            "cannot play program: invalid bridge spec: the ring is too small for this latency"
+                .into()
+        )
+    );
+    assert_eq!(
+        execute(&mut session, "expect program correction == 0"),
+        Err("program is not played on a device".into())
+    );
+    script(&mut session, "run 500ms");
+    assert!(matches!(
+        execute(&mut session, "expect program tone 1000 ~ -6 within 0.1"),
+        Ok(Some(Report::Check { passed: true, .. }))
+    ));
+
+    script(&mut session, "play program rate 44100");
+    assert_eq!(
+        execute(&mut session, "play program"),
+        Err("program is already playing".into())
+    );
+    script(&mut session, "run 500ms");
+    assert!(matches!(
+        execute(&mut session, "expect program tone 1000 ~ -6 within 0.1"),
+        Ok(Some(Report::Check { passed: true, .. }))
+    ));
+}
+
+#[test]
+fn played_recordings_keep_the_device_rate() {
+    let directory = std::env::temp_dir().join(format!("mixer-sim-played-{}", std::process::id()));
+    let path = directory.join("program.wav");
+    let mut session = Session::new();
+    script(
+        &mut session,
+        &format!(
+            "channel host mono tone 440 -12\nplay program rate 44100\nrecord program {}\nrun 1s",
+            path.display()
+        ),
+    );
+    session.finish().unwrap();
+
+    let reader = hound::WavReader::open(&path).unwrap();
+    assert_eq!(reader.spec().sample_rate, 44_100);
+    assert_eq!(reader.duration(), 44_100);
+    std::fs::remove_dir_all(directory).unwrap();
+}

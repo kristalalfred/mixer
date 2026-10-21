@@ -42,6 +42,7 @@ pub enum Command {
         channel: String,
         change: SourceChange,
     },
+    Play(PlayDecl),
     Run(Duration),
     Record {
         output: String,
@@ -58,6 +59,7 @@ pub struct EngineSettings {
     pub block: Option<usize>,
     pub channels: Option<usize>,
     pub buses: Option<usize>,
+    pub period: Option<Duration>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +71,16 @@ pub struct ChannelDecl {
     pub drift_ppm: f64,
     pub latency: Option<Duration>,
     pub packet: Option<Duration>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayDecl {
+    pub output: String,
+    pub device: Option<String>,
+    pub rate: Option<u32>,
+    pub drift_ppm: f64,
+    pub period: Option<Duration>,
+    pub latency: Option<Duration>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
