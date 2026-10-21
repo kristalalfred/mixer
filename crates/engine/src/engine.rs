@@ -3,7 +3,7 @@ use crate::bus::{Bus, BusKind, BusOutput};
 use crate::channel::Channel;
 use crate::message::{ChannelChange, Command, Retired};
 use crate::meters::{BusReading, ChannelReading, MeterFrame};
-use crate::output::OutputWriter;
+use mixer_bridge::Writer;
 use mixer_meter::LoudnessMeter;
 use rtrb::{Consumer, Producer};
 
@@ -26,7 +26,7 @@ impl Engine {
         commands: Consumer<Command>,
         retired: Producer<Retired>,
         meters: triple_buffer::Input<MeterFrame>,
-        program_writer: OutputWriter,
+        program_writer: Writer,
     ) -> Self {
         Self {
             block_size: config.block_size,

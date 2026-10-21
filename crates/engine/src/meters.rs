@@ -1,11 +1,11 @@
 use crate::EngineConfig;
-use mixer_input::InputStatus;
+use mixer_bridge::RetimeStatus;
 use mixer_meter::Loudness;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChannelMeter {
     pub peak_dbfs: [f32; 2],
-    pub input: InputStatus,
+    pub input: RetimeStatus,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -24,7 +24,7 @@ pub struct ProgramMeter {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ChannelReading {
     pub peak: [f32; 2],
-    pub input: InputStatus,
+    pub input: RetimeStatus,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

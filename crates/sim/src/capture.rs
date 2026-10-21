@@ -1,4 +1,4 @@
-use mixer_engine::OutputReader;
+use mixer_engine::Reader;
 use mixer_script::Side;
 use std::f64::consts::TAU;
 use std::path::PathBuf;
@@ -11,13 +11,13 @@ pub(crate) struct Recording {
 }
 
 pub(crate) struct Capture {
-    reader: OutputReader,
+    reader: Reader,
     window: Vec<f32>,
     recording: Option<Recording>,
 }
 
 impl Capture {
-    pub fn new(reader: OutputReader) -> Self {
+    pub fn new(reader: Reader) -> Self {
         Self {
             reader,
             window: Vec::new(),

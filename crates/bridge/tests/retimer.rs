@@ -1,4 +1,4 @@
-use mixer_input::{InputSpec, InputStage, InputWriter, input};
+use mixer_bridge::{RetimeSpec, Retimer, Writer, bridge};
 use std::f64::consts::TAU;
 use std::time::Duration;
 
@@ -6,7 +6,7 @@ const ENGINE_RATE: u32 = 48_000;
 const BLOCK: usize = 48;
 
 struct Source {
-    writer: InputWriter,
+    writer: Writer,
     rate: f64,
     nominal_rate: f64,
     hz: f64,
@@ -17,7 +17,7 @@ struct Source {
 }
 
 impl Source {
-    fn new(writer: InputWriter, rate: u32, drift_ppm: f64, packet: Duration) -> Self {
+    fn new(writer: Writer, rate: u32, drift_ppm: f64, packet: Duration) -> Self {
         Self {
             writer,
             rate: rate as f64 * (1.0 + drift_ppm * 1e-6),
@@ -44,14 +44,16 @@ impl Source {
     }
 }
 
-fn mono_input(source_rate: u32, latency_ms: u64) -> (InputWriter, InputStage) {
-    input(&InputSpec {
-        channels: 1,
-        source_rate,
-        engine_rate: ENGINE_RATE,
-        block_size: BLOCK,
-        latency: Duration::from_millis(latency_ms),
-    })
+fn mono_input(source_rate: u32, latency_ms: u64) -> (Writer, Retimer) {
+    bridge(
+        1,
+        &RetimeSpec {
+            write_rate: source_rate,
+            read_rate: ENGINE_RATE,
+            block_size: BLOCK,
+            latency: Duration::from_millis(latency_ms),
+        },
+    )
     .unwrap()
 }
 

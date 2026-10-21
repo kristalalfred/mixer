@@ -1,4 +1,4 @@
-use mixer_engine::InputWriter;
+use mixer_engine::Writer;
 use std::f64::consts::TAU;
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ pub(crate) enum Signal {
 }
 
 pub(crate) struct Feed {
-    writer: InputWriter,
+    writer: Writer,
     signal: Signal,
     source_rate: f64,
     engine_rate: f64,
@@ -29,7 +29,7 @@ pub(crate) struct Feed {
 
 impl Feed {
     pub fn new(
-        writer: InputWriter,
+        writer: Writer,
         signal: Signal,
         source_rate: u32,
         engine_rate: u32,

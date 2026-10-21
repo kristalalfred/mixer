@@ -1,6 +1,6 @@
 use crate::EngineConfig;
 use crate::message::BusChange;
-use crate::output::OutputWriter;
+use mixer_bridge::Writer;
 use mixer_dsp::Ramp;
 use mixer_meter::{PeakMeter, block_peak};
 
@@ -17,7 +17,7 @@ pub(crate) struct Bus {
 }
 
 impl Bus {
-    pub fn new(kind: BusKind, writer: OutputWriter, config: &EngineConfig) -> Self {
+    pub fn new(kind: BusKind, writer: Writer, config: &EngineConfig) -> Self {
         Self {
             kind,
             mix: vec![0.0; config.block_size * 2],
@@ -30,11 +30,11 @@ pub(crate) struct BusOutput {
     fader: Ramp,
     on: Ramp,
     peak: PeakMeter,
-    writer: OutputWriter,
+    writer: Writer,
 }
 
 impl BusOutput {
-    pub fn new(writer: OutputWriter, config: &EngineConfig) -> Self {
+    pub fn new(writer: Writer, config: &EngineConfig) -> Self {
         let ramp_samples = config.ramp_samples();
         Self {
             fader: Ramp::new(1.0, ramp_samples),
@@ -58,7 +58,7 @@ impl BusOutput {
             *right *= gain;
         }
         self.peak.update(block_peak(mix));
-        self.writer.write(mix);
+        self.writer.push(mix);
     }
 
     pub fn peak(&self) -> [f32; 2] {

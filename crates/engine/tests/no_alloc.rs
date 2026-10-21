@@ -1,5 +1,5 @@
 use assert_no_alloc::{AllocDisabler, assert_no_alloc, violation_count};
-use mixer_engine::{ChannelSpec, EngineConfig, InputWriter, Layout, OutputReader, Tap};
+use mixer_engine::{ChannelSpec, EngineConfig, Layout, Reader, Tap, Writer};
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
@@ -7,14 +7,14 @@ static ALLOCATOR: AllocDisabler = AllocDisabler;
 const RATE: u32 = 48_000;
 const BLOCK: usize = 48;
 
-fn feed(writers: &mut [InputWriter], frames: usize) {
+fn feed(writers: &mut [Writer], frames: usize) {
     for writer in writers {
         let samples = vec![0.25; frames * writer.channels()];
         writer.push(&samples);
     }
 }
 
-fn drain(readers: &mut [OutputReader]) {
+fn drain(readers: &mut [Reader]) {
     let mut block = [0.0; BLOCK * 2];
     for reader in readers {
         while reader.read(&mut block) > 0 {}

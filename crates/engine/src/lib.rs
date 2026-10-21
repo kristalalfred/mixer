@@ -5,17 +5,15 @@ mod engine;
 mod ids;
 mod message;
 mod meters;
-mod output;
 
 pub use channel::Tap;
 pub use control::{ChannelSpec, Control, ControlError};
 pub use engine::Engine;
 pub use ids::{BusId, ChannelId};
 pub use meters::{BusMeter, ChannelMeter, ProgramMeter};
-pub use mixer_input::{InputStatus, InputWriter};
+pub use mixer_bridge::{BridgeError, Reader, RetimeSpec, RetimeStatus, Retimer, Writer};
 pub use mixer_meter::Loudness;
 pub use mixer_strip::Layout;
-pub use output::OutputReader;
 
 use meters::MeterFrame;
 
@@ -52,7 +50,7 @@ impl EngineConfig {
     }
 }
 
-pub fn new(config: EngineConfig) -> Result<(Engine, Control, OutputReader), ControlError> {
+pub fn new(config: EngineConfig) -> Result<(Engine, Control, Reader), ControlError> {
     if config.sample_rate == 0 || config.block_size == 0 {
         return Err(ControlError::InvalidConfig(
             "sample rate and block size must be positive",
@@ -70,7 +68,7 @@ pub fn new(config: EngineConfig) -> Result<(Engine, Control, OutputReader), Cont
     let (retired_sender, retired_receiver) =
         rtrb::RingBuffer::new(config.max_channels + config.max_buses);
     let (meter_input, meter_output) = triple_buffer::triple_buffer(&MeterFrame::new(&config));
-    let (program_writer, program_reader) = output::output(config.output_capacity_frames());
+    let (program_writer, program_reader) = mixer_bridge::ring(2, config.output_capacity_frames());
 
     let engine = Engine::new(
         &config,

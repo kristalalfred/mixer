@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 mixer-dsp.workspace = true
-mixer-input.workspace = true
+mixer-bridge.workspace = true
 mixer-meter.workspace = true
 mixer-strip.workspace = true
 rtrb.workspace = true

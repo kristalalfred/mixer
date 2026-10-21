@@ -3,10 +3,9 @@ use crate::channel::{Channel, Tap};
 use crate::ids::{BusId, ChannelId};
 use crate::message::{BusChange, ChannelChange, Command, Retired};
 use crate::meters::{BusMeter, ChannelMeter, MeterFrame, ProgramMeter};
-use crate::output::{self, OutputReader};
 use crate::{EngineConfig, Layout};
+use mixer_bridge::{BridgeError, Reader, RetimeSpec, Writer};
 use mixer_dsp::{db_to_gain, gain_to_db};
-use mixer_input::{InputError, InputSpec, InputWriter};
 use rtrb::{Consumer, Producer};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -32,7 +31,7 @@ impl ChannelSpec {
 #[derive(Debug)]
 pub enum ControlError {
     InvalidConfig(&'static str),
-    Input(InputError),
+    Bridge(BridgeError),
     NoFreeSlot,
     UnknownChannel(ChannelId),
     UnknownBus(BusId),
@@ -44,7 +43,7 @@ impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ControlError::InvalidConfig(reason) => write!(f, "invalid engine config: {reason}"),
-            ControlError::Input(error) => write!(f, "{error}"),
+            ControlError::Bridge(error) => write!(f, "{error}"),
             ControlError::NoFreeSlot => write!(f, "the engine has no free slot"),
             ControlError::UnknownChannel(id) => write!(f, "unknown channel {id:?}"),
             ControlError::UnknownBus(id) => write!(f, "unknown bus {id:?}"),
@@ -104,20 +103,17 @@ impl Control {
         &self.config
     }
 
-    pub fn add_channel(
-        &mut self,
-        spec: ChannelSpec,
-    ) -> Result<(ChannelId, InputWriter), ControlError> {
+    pub fn add_channel(&mut self, spec: ChannelSpec) -> Result<(ChannelId, Writer), ControlError> {
         self.reclaim();
         let slot = free_slot(&self.channel_slots)?;
-        let (writer, stage) = mixer_input::input(&InputSpec {
-            channels: spec.layout.channels(),
-            source_rate: spec.source_rate,
-            engine_rate: self.config.sample_rate,
+        let retime = RetimeSpec {
+            write_rate: spec.source_rate,
+            read_rate: self.config.sample_rate,
             block_size: self.config.block_size,
             latency: spec.latency,
-        })
-        .map_err(ControlError::Input)?;
+        };
+        let (writer, stage) =
+            mixer_bridge::bridge(spec.layout.channels(), &retime).map_err(ControlError::Bridge)?;
         let channel = Box::new(Channel::new(stage, spec.layout, &self.config));
         self.send(Command::InsertChannel { slot, channel })?;
 
@@ -148,15 +144,12 @@ impl Control {
         Ok(())
     }
 
-    pub fn add_aux(&mut self) -> Result<(BusId, OutputReader), ControlError> {
+    pub fn add_aux(&mut self) -> Result<(BusId, Reader), ControlError> {
         self.reclaim();
         self.add_bus(BusKind::Aux)
     }
 
-    pub fn add_mix_minus(
-        &mut self,
-        channel: ChannelId,
-    ) -> Result<(BusId, OutputReader), ControlError> {
+    pub fn add_mix_minus(&mut self, channel: ChannelId) -> Result<(BusId, Reader), ControlError> {
         self.reclaim();
         let channel_slot = self.channel_slot(channel)?;
         self.add_bus(BusKind::MixMinus { channel_slot })
@@ -261,9 +254,9 @@ impl Control {
         }
     }
 
-    fn add_bus(&mut self, kind: BusKind) -> Result<(BusId, OutputReader), ControlError> {
+    fn add_bus(&mut self, kind: BusKind) -> Result<(BusId, Reader), ControlError> {
         let slot = free_slot(&self.bus_slots)?;
-        let (writer, reader) = output::output(self.config.output_capacity_frames());
+        let (writer, reader) = mixer_bridge::ring(2, self.config.output_capacity_frames());
         let bus = Box::new(Bus::new(kind, writer, &self.config));
         self.send(Command::InsertBus { slot, bus })?;
 

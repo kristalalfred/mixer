@@ -93,6 +93,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
 
 [[package]]
+name = "mixer-bridge"
+version = "0.1.0"
+dependencies = [
+ "mixer-dsp",
+ "rtrb",
+ "rubato",
+]
+
+[[package]]
 name = "mixer-cli"
 version = "0.1.0"
 dependencies = [
@@ -109,21 +118,12 @@ name = "mixer-engine"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "mixer-bridge",
  "mixer-dsp",
- "mixer-input",
  "mixer-meter",
  "mixer-strip",
  "rtrb",
  "triple_buffer",
-]
-
-[[package]]
-name = "mixer-input"
-version = "0.1.0"
-dependencies = [
- "mixer-dsp",
- "rtrb",
- "rubato",
 ]
 
 [[package]]

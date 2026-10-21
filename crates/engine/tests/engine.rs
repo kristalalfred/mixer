@@ -1,6 +1,6 @@
 use mixer_engine::{
-    ChannelId, ChannelSpec, Control, ControlError, Engine, EngineConfig, InputWriter, Layout,
-    OutputReader, Tap,
+    ChannelId, ChannelSpec, Control, ControlError, Engine, EngineConfig, Layout, Reader, Tap,
+    Writer,
 };
 use std::f64::consts::TAU;
 
@@ -8,7 +8,7 @@ const RATE: u32 = 48_000;
 const BLOCK: usize = 48;
 
 struct Source {
-    writer: InputWriter,
+    writer: Writer,
     hz: f64,
     amplitude: f32,
     phase: f64,
@@ -32,7 +32,7 @@ impl Source {
 }
 
 struct Captured {
-    reader: OutputReader,
+    reader: Reader,
     samples: Vec<f32>,
 }
 
@@ -74,7 +74,7 @@ impl Rig {
         id
     }
 
-    fn listen(&mut self, reader: OutputReader) -> usize {
+    fn listen(&mut self, reader: Reader) -> usize {
         self.outputs.push(Captured {
             reader,
             samples: Vec::new(),

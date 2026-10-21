@@ -299,7 +299,7 @@ impl Mixer {
         Ok(())
     }
 
-    fn add_output(&mut self, name: &str, kind: OutputKind, reader: mixer_engine::OutputReader) {
+    fn add_output(&mut self, name: &str, kind: OutputKind, reader: mixer_engine::Reader) {
         self.outputs.insert(
             name.to_string(),
             OutputState {
