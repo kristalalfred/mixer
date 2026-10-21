@@ -68,11 +68,31 @@ pub(crate) fn find_by_uid(
     }
 }
 
-pub(crate) fn names(host: &cpal::Host, direction: Direction) -> Result<Vec<String>, String> {
-    Ok(all(host, direction)?
+pub(crate) fn outputs(host: &cpal::Host, except: &[&str]) -> Result<Vec<String>, String> {
+    Ok(all_except(host, Direction::Output, except)?
         .into_iter()
         .map(|(name, _)| name)
         .collect())
+}
+
+pub(crate) fn inputs(host: &cpal::Host, except: &[&str]) -> Result<Vec<(String, usize)>, String> {
+    Ok(all_except(host, Direction::Input, except)?
+        .into_iter()
+        .filter_map(|(name, device)| {
+            let channels = device.default_input_config().ok()?.channels() as usize;
+            Some((name, channels))
+        })
+        .collect())
+}
+
+fn all_except(
+    host: &cpal::Host,
+    direction: Direction,
+    except: &[&str],
+) -> Result<Vec<(String, cpal::Device)>, String> {
+    let mut devices = all(host, direction)?;
+    devices.retain(|(_, device)| device.id().map_or(true, |id| !except.contains(&id.id())));
+    Ok(devices)
 }
 
 pub(crate) fn name(device: &cpal::Device) -> String {

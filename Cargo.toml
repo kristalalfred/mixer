@@ -17,11 +17,13 @@ mixer-engine = { path = "crates/engine" }
 mixer-desk = { path = "crates/desk" }
 mixer-signal = { path = "crates/signal" }
 mixer-live = { path = "crates/live" }
+mixer-ui = { path = "crates/ui" }
 mixer-script = { path = "crates/script" }
 mixer-sim = { path = "crates/sim" }
 
 assert_no_alloc = "1.1.2"
 cpal = "0.18.2"
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow"] }
 ebur128 = "0.1.10"
 hound = "3.5.1"
 mach2 = "0.6.0"

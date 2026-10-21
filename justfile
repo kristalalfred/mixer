@@ -22,6 +22,10 @@ run script="scenarios/demo.mix":
 live *script:
     cargo run --quiet --release --bin mixer -- live {{script}}
 
+# Open the mixer window, optionally starting from a script
+ui *script:
+    cargo run --quiet --release --bin mixer -- ui {{script}}
+
 devices:
     cargo run --quiet --release --bin mixer -- devices
 

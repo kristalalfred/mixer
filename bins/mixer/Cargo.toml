@@ -14,3 +14,4 @@ mixer-desk.workspace = true
 mixer-live.workspace = true
 mixer-script.workspace = true
 mixer-sim.workspace = true
+mixer-ui.workspace = true

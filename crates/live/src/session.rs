@@ -71,7 +71,7 @@ enum Source {
     },
     App {
         _stream: Listening,
-        _link: AppLink,
+        link: AppLink,
         app: String,
     },
     Generated {
@@ -164,13 +164,14 @@ impl LiveSession {
         self.live()?.playing_apps()
     }
 
-    pub fn devices(&mut self, inputs: bool) -> Result<Vec<String>> {
-        let direction = if inputs {
-            Direction::Input
-        } else {
-            Direction::Output
-        };
-        Ok(devices::names(&self.live()?.host, direction)?)
+    pub fn inputs(&mut self) -> Result<Vec<(String, usize)>> {
+        let live = self.live()?;
+        Ok(devices::inputs(&live.host, &live.app_devices())?)
+    }
+
+    pub fn outputs(&mut self) -> Result<Vec<String>> {
+        let live = self.live()?;
+        Ok(devices::outputs(&live.host, &live.app_devices())?)
     }
 
     fn live(&mut self) -> Result<&mut Live> {
@@ -237,7 +238,7 @@ impl Live {
                 )?;
                 Source::App {
                     _stream: self.listen(decl, &device)?,
-                    _link: link,
+                    link,
                     app,
                 }
             }
@@ -270,6 +271,18 @@ impl Live {
                 error(cause)
             }
         }
+    }
+
+    // Claude: an app strip's own virtual device is not a source or a destination
+    // anyone should pick; played into, it would feed program back into that strip.
+    fn app_devices(&self) -> Vec<&str> {
+        self.sources
+            .values()
+            .filter_map(|source| match source {
+                Source::App { link, .. } => Some(link.device_uid.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn playing_apps(&self) -> Result<Vec<String>> {

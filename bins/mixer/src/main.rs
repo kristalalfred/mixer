@@ -10,6 +10,7 @@ const USAGE: &str = "\
 usage: mixer <script>          simulate a script
        mixer -                 simulate commands from stdin
        mixer live [<script>]   run a script on this machine's audio devices, then read commands
+       mixer ui [<script>]     open the mixer window, after running a script if given
        mixer devices           list audio devices and the apps playing now
 
 engine [rate <hz>] [block <frames>] [channels <n>] [buses <n>] [period <time>] [clock <device>]
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
             }
         },
         [command, script @ ..] if command == "live" && script.len() <= 1 => live(script.first()),
+        [command, script @ ..] if command == "ui" && script.len() <= 1 => ui(script.first()),
         [source] => simulate(source),
         _ => {
             eprintln!("{USAGE}");
@@ -136,6 +138,33 @@ fn live(script: Option<&String>) -> ExitCode {
     }
     session.finish();
     conclude(&tally, aborted)
+}
+
+fn ui(script: Option<&String>) -> ExitCode {
+    let mut session = LiveSession::new();
+    if let Some(script) = script {
+        let Some(input) = open(script) else {
+            return ExitCode::from(2);
+        };
+        let mut tally = Tally::default();
+        if run(
+            &mut |command| session.execute(command),
+            input,
+            script,
+            false,
+            &mut tally,
+        ) {
+            session.finish();
+            return ExitCode::from(2);
+        }
+    }
+    match mixer_ui::run(session) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn open(path: &str) -> Option<Box<dyn BufRead>> {
