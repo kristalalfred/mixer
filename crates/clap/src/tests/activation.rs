@@ -1,6 +1,6 @@
 use super::fixture::{
-    self, BAND_TWO_GAIN, Behaviour, LATENCY, NAME, Ports, channel_sign, db_factor, default_factor,
-    mono_and_stereo, topology,
+    self, BAND_TWO_GAIN, Behaviour, GAIN, LATENCY, NAME, Ports, channel_sign, db_factor,
+    default_factor, mono_and_stereo, topology,
 };
 use super::{BLOCK, assert_scaled, block, spec};
 use crate::ClapError;
@@ -190,6 +190,28 @@ fn parameters_that_share_a_name_are_told_apart_by_their_module() {
         }
         other => panic!("expected an unknown parameter, got {other:?}"),
     }
+    processor.retire();
+}
+
+#[test]
+fn a_top_level_parameter_does_not_hide_a_namesake_in_a_module() {
+    let (mut plugin, probe) = fixture::open(mono_and_stereo(), Behaviour::TopAndBandParams);
+    let mut processor = plugin.activate(&spec(Layout::Mono)).unwrap();
+    match plugin.set("Gain", "-6") {
+        Err(ClapError::AmbiguousParameter { candidates, .. }) => {
+            assert_eq!(candidates, ["/Gain", "Band 2/Gain"]);
+        }
+        other => panic!("expected an ambiguous parameter, got {other:?}"),
+    }
+    processor.process(&mut block(Layout::Mono, 0));
+    assert_eq!(probe.last_param(), None);
+
+    plugin.set("/gain", "-6").unwrap();
+    processor.process(&mut block(Layout::Mono, BLOCK));
+    assert_eq!(probe.last_param(), Some(GAIN));
+    plugin.set("Band 2/Gain", "-6").unwrap();
+    processor.process(&mut block(Layout::Mono, 2 * BLOCK));
+    assert_eq!(probe.last_param(), Some(BAND_TWO_GAIN));
     processor.retire();
 }
 

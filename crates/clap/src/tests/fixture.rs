@@ -25,7 +25,7 @@ use std::thread::{self, ThreadId};
 pub(crate) const NAME: &str = "Test Gain";
 pub(crate) const LATENCY: u32 = 123;
 const ID: &str = "mixer-clap.test.gain";
-const GAIN: ClapId = ClapId::new(7);
+pub(crate) const GAIN: ClapId = ClapId::new(7);
 pub(crate) const BAND_TWO_GAIN: ClapId = ClapId::new(8);
 const METER: ClapId = ClapId::new(9);
 const DEFAULT_GAIN: f64 = 0.75;
@@ -66,6 +66,7 @@ pub(crate) enum Behaviour {
     FloodOutputEvents,
     RequestCallbacks,
     BandedParams,
+    TopAndBandParams,
     NanOnBlock(usize),
     HugeLatency,
 }
@@ -400,6 +401,15 @@ impl MainThread<'_> {
                     ParamInfoFlags::IS_AUTOMATABLE,
                 ),
                 (METER, b"Meter", b"", ParamInfoFlags::IS_READONLY),
+            ],
+            Behaviour::TopAndBandParams => &[
+                (GAIN, b"Gain", b"", ParamInfoFlags::IS_AUTOMATABLE),
+                (
+                    BAND_TWO_GAIN,
+                    b"Gain",
+                    b"Band 2",
+                    ParamInfoFlags::IS_AUTOMATABLE,
+                ),
             ],
             _ => &[(GAIN, b"Gain", b"", ParamInfoFlags::IS_AUTOMATABLE)],
         }
