@@ -254,7 +254,7 @@ impl Control {
                 InsertState::Live { latency } => latency,
                 InsertState::Retiring => 0,
             })
-            .sum())
+            .fold(0, u32::saturating_add))
     }
 
     pub fn has_insert(&mut self, id: InsertId) -> bool {

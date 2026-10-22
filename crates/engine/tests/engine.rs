@@ -461,6 +461,25 @@ fn channel_latency_sums_the_live_inserts() {
     ));
 }
 
+struct ClaimsLatency(u32);
+
+impl Insert for ClaimsLatency {
+    fn process(&mut self, _audio: &mut [f32]) {}
+
+    fn latency(&self) -> u32 {
+        self.0
+    }
+}
+
+#[test]
+fn channel_latency_saturates_instead_of_overflowing() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let channel = rig.add(Layout::Mono, 0.0, 0.5);
+    rig.insert(channel, |_| ClaimsLatency(u32::MAX - 10));
+    rig.insert(channel, |_| ClaimsLatency(100));
+    assert_eq!(rig.control.channel_latency(channel).unwrap(), u32::MAX);
+}
+
 #[test]
 fn mix_minus_cancels_a_guest_with_an_insert() {
     let mut rig = Rig::new(EngineConfig::default());

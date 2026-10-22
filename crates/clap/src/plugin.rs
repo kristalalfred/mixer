@@ -12,6 +12,7 @@ use std::ffi::CString;
 use std::io::Write;
 
 const QUEUED_CHANGES: usize = 256;
+const MAX_LATENCY_SECONDS: u32 = 10;
 
 pub struct Plugin {
     name: String,
@@ -109,6 +110,11 @@ impl Plugin {
         let latency = handle
             .get_extension::<PluginLatency>()
             .map_or(0, |latency| latency.get(&handle));
+        if latency > spec.sample_rate.saturating_mul(MAX_LATENCY_SECONDS) {
+            return Err(refused(format!(
+                "it reports a latency of {latency} frames, more than {MAX_LATENCY_SECONDS} seconds"
+            )));
+        }
         let (producer, consumer) = RingBuffer::new(QUEUED_CHANGES);
         self.changes = Some(producer);
         Ok(Processor::new(audio, spec, consumer, latency))

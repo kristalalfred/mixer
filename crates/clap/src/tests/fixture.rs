@@ -66,6 +66,8 @@ pub(crate) enum Behaviour {
     FloodOutputEvents,
     RequestCallbacks,
     BandedParams,
+    NanOnBlock(usize),
+    HugeLatency,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -379,7 +381,10 @@ impl PluginAudioPortsConfigImpl for MainThread<'_> {
 
 impl PluginLatencyImpl for MainThread<'_> {
     fn get(&self) -> u32 {
-        LATENCY
+        match self.shared.behaviour {
+            Behaviour::HugeLatency => u32::MAX,
+            _ => LATENCY,
+        }
     }
 }
 
@@ -555,6 +560,14 @@ impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for Processor<'a> {
                     ChannelPair::InputOnly(_) => {}
                 }
             }
+        }
+        if self.shared.behaviour == Behaviour::NanOnBlock(block)
+            && let Some(mut port) = (&mut audio).into_iter().next()
+            && let Some(channels) = port.channels()?.into_f32()
+            && let Some(ChannelPair::InputOutput(_, output) | ChannelPair::OutputOnly(output)) =
+                channels.into_iter().next()
+        {
+            output[0] = f32::NAN;
         }
         Ok(ProcessStatus::Continue)
     }

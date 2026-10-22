@@ -49,6 +49,23 @@ fn a_refused_start_silences_every_block_without_retrying() {
 }
 
 #[test]
+fn a_block_with_a_sample_that_is_not_a_number_silences_the_plugin_for_good() {
+    let (mut plugin, probe) = fixture::open(mono_and_stereo(), Behaviour::NanOnBlock(1));
+    let mut processor = plugin.activate(&spec(Layout::Stereo)).unwrap();
+    let mut audio = block(Layout::Stereo, 0);
+    processor.process(&mut audio);
+    assert_eq!(plugin.failure(), None);
+    for index in 1..4 {
+        let mut audio = block(Layout::Stereo, index * BLOCK);
+        processor.process(&mut audio);
+        assert_scaled(&audio, Layout::Stereo, index * BLOCK, |_| 0.0);
+        assert_eq!(plugin.failure(), Some(Failure::InvalidOutput));
+    }
+    assert_eq!(probe.processed(), 2);
+    processor.retire();
+}
+
+#[test]
 fn a_process_error_silences_that_block_and_every_later_one() {
     let (mut plugin, probe) = fixture::open(mono_and_stereo(), Behaviour::FailProcessOnBlock(2));
     let mut processor = plugin.activate(&spec(Layout::Stereo)).unwrap();

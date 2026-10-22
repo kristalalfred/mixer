@@ -101,6 +101,20 @@ fn latency_reaches_the_insert() {
 }
 
 #[test]
+fn a_latency_of_more_than_ten_seconds_is_refused() {
+    let (mut plugin, probe) = fixture::open(mono_and_stereo(), Behaviour::HugeLatency);
+    match plugin.activate(&spec(Layout::Mono)) {
+        Err(ClapError::Activation { reason, .. }) => {
+            assert!(reason.contains("4294967295 frames"), "{reason}");
+        }
+        other => panic!("expected a refused activation, got {:?}", other.err()),
+    }
+    drop(plugin);
+    assert_eq!(probe.count(fixture::Callback::Deactivate), 1);
+    assert_eq!(probe.count(fixture::Callback::Destroy), 1);
+}
+
+#[test]
 fn set_converts_text_and_changes_the_next_block() {
     let (mut plugin, _) = fixture::open(mono_and_stereo(), Behaviour::Gain);
     let mut processor = plugin.activate(&spec(Layout::Stereo)).unwrap();

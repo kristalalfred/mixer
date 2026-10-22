@@ -167,6 +167,7 @@ impl std::error::Error for ClapError {}
 pub enum Failure {
     StartRefused,
     ProcessFailed,
+    InvalidOutput,
 }
 
 impl fmt::Display for Failure {
@@ -174,6 +175,7 @@ impl fmt::Display for Failure {
         f.write_str(match self {
             Failure::StartRefused => "refused to start processing",
             Failure::ProcessFailed => "failed while processing",
+            Failure::InvalidOutput => "wrote samples that are not numbers",
         })
     }
 }

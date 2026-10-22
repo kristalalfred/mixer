@@ -89,6 +89,10 @@ impl Processor {
                 None,
             )
             .map_err(|_| Failure::ProcessFailed)?;
+        // Claude: one NaN reaching the mix stays in the loudness meter's filters for good.
+        if !self.output.iter().all(|sample| sample.is_finite()) {
+            return Err(Failure::InvalidOutput);
+        }
         interleave(&self.output, audio, self.channels, self.block);
         Ok(())
     }

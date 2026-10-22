@@ -25,6 +25,7 @@ impl Shared {
         match self.failure.load(Ordering::Acquire) {
             1 => Some(Failure::StartRefused),
             2 => Some(Failure::ProcessFailed),
+            3 => Some(Failure::InvalidOutput),
             _ => None,
         }
     }
@@ -33,6 +34,7 @@ impl Shared {
         let code = match failure {
             Failure::StartRefused => 1,
             Failure::ProcessFailed => 2,
+            Failure::InvalidOutput => 3,
         };
         self.failure.store(code, Ordering::Release);
     }
