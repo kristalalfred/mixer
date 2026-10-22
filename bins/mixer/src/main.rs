@@ -84,32 +84,41 @@ struct Tally {
 type Execute<'a> = dyn FnMut(&Command) -> Result<Option<Report>, DeskError> + 'a;
 
 fn main() -> ExitCode {
-    match Cli::parse().mode {
+    let outcome = match Cli::parse().mode {
         Mode::Sim { script } => simulate(&script),
         Mode::Live { script } => live(script.as_deref()),
         Mode::Ui { script } => ui(script.as_deref()),
         Mode::Devices => devices(),
-    }
-}
-
-fn devices() -> ExitCode {
-    match mixer_live::list_devices() {
-        Ok(text) => {
-            print!("{text}");
-            match mixer_live::playing_apps() {
-                Ok(apps) => println!("apps playing:\n    {}", apps.join("\n    ")),
-                Err(error) => println!("apps playing: {error}"),
-            }
-            ExitCode::SUCCESS
-        }
+    };
+    match outcome {
+        Ok(code) => code,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: {error}");
+            show_error(format_args!("stdout: {error}"));
             ExitCode::from(2)
         }
     }
 }
 
-fn simulate(source: &Path) -> ExitCode {
+fn devices() -> io::Result<ExitCode> {
+    let mut out = io::stdout();
+    match mixer_live::list_devices() {
+        Ok(text) => {
+            write!(out, "{text}")?;
+            match mixer_live::playing_apps() {
+                Ok(apps) => writeln!(out, "apps playing:\n    {}", apps.join("\n    "))?,
+                Err(error) => writeln!(out, "apps playing: {error}")?,
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(error) => {
+            show_error(error);
+            Ok(ExitCode::from(2))
+        }
+    }
+}
+
+fn simulate(source: &Path) -> io::Result<ExitCode> {
     let from_stdin = source == Path::new("-");
     let interactive = from_stdin && io::stdin().is_terminal();
     let input: Box<dyn BufRead> = if from_stdin {
@@ -117,7 +126,7 @@ fn simulate(source: &Path) -> ExitCode {
     } else {
         match open(source) {
             Some(input) => input,
-            None => return ExitCode::from(2),
+            None => return Ok(ExitCode::from(2)),
         }
     };
 
@@ -129,45 +138,47 @@ fn simulate(source: &Path) -> ExitCode {
         source.display(),
         interactive,
         &mut tally,
-    );
+    )?;
 
     match session.finish() {
-        Ok(paths) => paths
-            .iter()
-            .for_each(|path| println!("wrote {}", path.display())),
+        Ok(paths) => {
+            for path in paths {
+                writeln!(io::stdout(), "wrote {}", path.display())?;
+            }
+        }
         Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::from(2);
+            show_error(error);
+            return Ok(ExitCode::from(2));
         }
     }
     conclude(&tally, aborted)
 }
 
-fn live(script: Option<&Path>) -> ExitCode {
+fn live(script: Option<&Path>) -> io::Result<ExitCode> {
     let mut session = LiveSession::new();
     let mut tally = Tally::default();
     let mut execute = |command: &Command| session.execute(command);
     let mut aborted = false;
     if let Some(script) = script {
         let Some(input) = open(script) else {
-            return ExitCode::from(2);
+            return Ok(ExitCode::from(2));
         };
-        aborted = run(&mut execute, input, script.display(), false, &mut tally);
+        aborted = run(&mut execute, input, script.display(), false, &mut tally)?;
     }
     if !aborted {
         let interactive = io::stdin().is_terminal();
         let input = Box::new(io::stdin().lock());
-        aborted = run(&mut execute, input, "stdin", interactive, &mut tally);
+        aborted = run(&mut execute, input, "stdin", interactive, &mut tally)?;
     }
     session.finish();
     conclude(&tally, aborted)
 }
 
-fn ui(script: Option<&Path>) -> ExitCode {
+fn ui(script: Option<&Path>) -> io::Result<ExitCode> {
     let mut session = LiveSession::new();
     if let Some(script) = script {
         let Some(input) = open(script) else {
-            return ExitCode::from(2);
+            return Ok(ExitCode::from(2));
         };
         let mut tally = Tally::default();
         if run(
@@ -176,16 +187,16 @@ fn ui(script: Option<&Path>) -> ExitCode {
             script.display(),
             false,
             &mut tally,
-        ) {
+        )? {
             session.finish();
-            return ExitCode::from(2);
+            return Ok(ExitCode::from(2));
         }
     }
     match mixer_ui::run(session) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => Ok(ExitCode::SUCCESS),
         Err(error) => {
-            eprintln!("error: {error}");
-            ExitCode::from(2)
+            show_error(error);
+            Ok(ExitCode::from(2))
         }
     }
 }
@@ -194,23 +205,28 @@ fn open(path: &Path) -> Option<Box<dyn BufRead>> {
     match File::open(path) {
         Ok(file) => Some(Box::new(BufReader::new(file))),
         Err(error) => {
-            eprintln!("error: {}: {error}", path.display());
+            show_error(format_args!("{}: {error}", path.display()));
             None
         }
     }
 }
 
-fn conclude(tally: &Tally, aborted: bool) -> ExitCode {
+fn conclude(tally: &Tally, aborted: bool) -> io::Result<ExitCode> {
     if tally.passed + tally.failed > 0 {
-        println!("{} passed, {} failed", tally.passed, tally.failed);
+        writeln!(
+            io::stdout(),
+            "{} passed, {} failed",
+            tally.passed,
+            tally.failed
+        )?;
     }
-    if aborted {
+    Ok(if aborted {
         ExitCode::from(2)
     } else if tally.failed > 0 {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
-    }
+    })
 }
 
 fn run(
@@ -219,14 +235,15 @@ fn run(
     source: impl Display,
     interactive: bool,
     tally: &mut Tally,
-) -> bool {
-    prompt(interactive);
+) -> io::Result<bool> {
+    let mut out = io::stdout();
+    prompt(interactive)?;
     for (index, line) in input.lines().enumerate() {
         let line = match line {
             Ok(line) => line,
             Err(error) => {
-                eprintln!("error: {source}: {error}");
-                return true;
+                show_error(format_args!("{source}: {error}"));
+                return Ok(true);
             }
         };
         let outcome = parse_line(&line)
@@ -236,33 +253,40 @@ fn run(
                 None => Ok(None),
             });
         match outcome {
-            Ok(Some(Report::Text(text))) => println!("{text}"),
+            Ok(Some(Report::Text(text))) => writeln!(out, "{text}")?,
             Ok(Some(Report::Check { passed: true, text })) => {
                 tally.passed += 1;
-                println!("ok    {text}");
+                writeln!(out, "ok    {text}")?;
             }
             Ok(Some(Report::Check {
                 passed: false,
                 text,
             })) => {
                 tally.failed += 1;
-                println!("FAIL  {source}:{}: {text}", index + 1);
+                writeln!(out, "FAIL  {source}:{}: {text}", index + 1)?;
             }
             Ok(None) => {}
-            Err(error) if interactive => eprintln!("error: {error}"),
+            Err(error) if interactive => show_error(error),
             Err(error) => {
-                eprintln!("error: {source}:{}: {error}", index + 1);
-                return true;
+                show_error(format_args!("{source}:{}: {error}", index + 1));
+                return Ok(true);
             }
         }
-        prompt(interactive);
+        prompt(interactive)?;
     }
-    false
+    Ok(false)
 }
 
-fn prompt(interactive: bool) {
+fn prompt(interactive: bool) -> io::Result<()> {
     if interactive {
-        print!("> ");
-        let _ = io::stdout().flush();
+        let mut out = io::stdout();
+        write!(out, "> ")?;
+        out.flush()?;
     }
+    Ok(())
+}
+
+// Claude: eprintln! panics when stderr is a closed pipe, and then there is nowhere left to report to.
+fn show_error(message: impl Display) {
+    let _ = writeln!(io::stderr(), "error: {message}");
 }
