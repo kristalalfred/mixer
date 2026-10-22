@@ -1,9 +1,9 @@
 use crate::bus::{Bus, BusKind};
 use crate::channel::{Channel, Tap};
-use crate::ids::{BusId, ChannelId};
+use crate::ids::{BusId, ChannelId, InsertId};
 use crate::message::{BusChange, ChannelChange, Command, Retired};
 use crate::meters::{BusMeter, ChannelMeter, MeterFrame, ProgramMeter};
-use crate::{EngineConfig, Layout};
+use crate::{EngineConfig, Insert, InsertSpec, Layout, MAX_INSERTS};
 use mixer_bridge::{BridgeError, Reader, RetimeSpec, Writer};
 use mixer_dsp::{db_to_gain, gain_to_db};
 use rtrb::{Consumer, Producer};
@@ -33,7 +33,9 @@ pub enum ControlError {
     InvalidConfig(&'static str),
     Bridge(BridgeError),
     NoFreeSlot,
+    NoFreeInsertSlot(ChannelId),
     UnknownChannel(ChannelId),
+    UnknownInsert(InsertId),
     UnknownBus(BusId),
     NotAnAux(BusId),
     QueueFull,
@@ -45,7 +47,11 @@ impl fmt::Display for ControlError {
             ControlError::InvalidConfig(reason) => write!(f, "invalid engine config: {reason}"),
             ControlError::Bridge(error) => write!(f, "{error}"),
             ControlError::NoFreeSlot => write!(f, "the engine has no free slot"),
+            ControlError::NoFreeInsertSlot(id) => {
+                write!(f, "channel {id:?} has no free insert slot")
+            }
             ControlError::UnknownChannel(id) => write!(f, "unknown channel {id:?}"),
+            ControlError::UnknownInsert(id) => write!(f, "unknown insert {id:?}"),
             ControlError::UnknownBus(id) => write!(f, "unknown bus {id:?}"),
             ControlError::NotAnAux(id) => write!(f, "bus {id:?} does not take sends"),
             ControlError::QueueFull => write!(f, "the engine is not draining its commands"),
@@ -62,6 +68,21 @@ enum Slot {
     Retiring,
 }
 
+struct ChannelEntry {
+    slot: usize,
+    layout: Layout,
+}
+
+struct InsertEntry {
+    channel_slot: usize,
+    state: InsertState,
+}
+
+enum InsertState {
+    Live { latency: u32 },
+    Retiring,
+}
+
 struct BusEntry {
     slot: usize,
     kind: BusKind,
@@ -73,7 +94,8 @@ pub struct Control {
     retired: Consumer<Retired>,
     meters: triple_buffer::Output<MeterFrame>,
     next_id: u64,
-    channels: BTreeMap<ChannelId, usize>,
+    channels: BTreeMap<ChannelId, ChannelEntry>,
+    inserts: BTreeMap<InsertId, InsertEntry>,
     buses: BTreeMap<BusId, BusEntry>,
     channel_slots: Vec<Slot>,
     bus_slots: Vec<Slot>,
@@ -95,6 +117,7 @@ impl Control {
             meters,
             next_id: 0,
             channels: BTreeMap::new(),
+            inserts: BTreeMap::new(),
             buses: BTreeMap::new(),
         }
     }
@@ -115,17 +138,23 @@ impl Control {
             mixer_bridge::bridge(spec.layout.channels(), spec.source_rate, &retime)
                 .map_err(ControlError::Bridge)?;
         let channel = Box::new(Channel::new(stage, spec.layout, &self.config));
-        self.send(Command::InsertChannel { slot, channel })?;
+        self.send(Command::AddChannel { slot, channel })?;
 
         self.channel_slots[slot] = Slot::Used;
         let id = ChannelId(self.next_id());
-        self.channels.insert(id, slot);
+        self.channels.insert(
+            id,
+            ChannelEntry {
+                slot,
+                layout: spec.layout,
+            },
+        );
         Ok((id, writer))
     }
 
     pub fn remove_channel(&mut self, id: ChannelId) -> Result<(), ControlError> {
         self.reclaim();
-        let slot = self.channel_slot(id)?;
+        let slot = self.channel(id)?.slot;
         let returns: Vec<BusId> = self
             .buses
             .iter()
@@ -141,7 +170,96 @@ impl Control {
         self.send(Command::RemoveChannel { slot })?;
         self.channel_slots[slot] = Slot::Retiring;
         self.channels.remove(&id);
+        for insert in self.inserts.values_mut() {
+            if insert.channel_slot == slot {
+                insert.state = InsertState::Retiring;
+            }
+        }
         Ok(())
+    }
+
+    pub fn add_insert<I, E>(
+        &mut self,
+        channel: ChannelId,
+        build: impl FnOnce(&InsertSpec) -> Result<I, E>,
+    ) -> Result<InsertId, E>
+    where
+        I: Insert + 'static,
+        E: From<ControlError>,
+    {
+        self.reclaim();
+        let &ChannelEntry { slot, layout } = self.channel(channel)?;
+        let held = self
+            .inserts
+            .values()
+            .filter(|insert| insert.channel_slot == slot)
+            .count();
+        if held >= MAX_INSERTS {
+            return Err(ControlError::NoFreeInsertSlot(channel).into());
+        }
+        if self.commands.is_full() {
+            return Err(ControlError::QueueFull.into());
+        }
+        let insert = build(&InsertSpec {
+            sample_rate: self.config.sample_rate,
+            block_size: self.config.block_size,
+            layout,
+        })?;
+        let latency = insert.latency();
+        let id = InsertId(self.next_id());
+        self.send(Command::AddInsert {
+            channel: slot,
+            id,
+            insert: Box::new(insert),
+            latency,
+        })?;
+        self.inserts.insert(
+            id,
+            InsertEntry {
+                channel_slot: slot,
+                state: InsertState::Live { latency },
+            },
+        );
+        Ok(id)
+    }
+
+    pub fn remove_insert(&mut self, id: InsertId) -> Result<(), ControlError> {
+        self.reclaim();
+        let channel = match self.inserts.get(&id) {
+            Some(InsertEntry {
+                channel_slot,
+                state: InsertState::Live { .. },
+            }) => *channel_slot,
+            _ => return Err(ControlError::UnknownInsert(id)),
+        };
+        self.send(Command::RemoveInsert { channel, id })?;
+        self.inserts.insert(
+            id,
+            InsertEntry {
+                channel_slot: channel,
+                state: InsertState::Retiring,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn channel_latency(&mut self, channel: ChannelId) -> Result<u32, ControlError> {
+        self.reclaim();
+        let slot = self.channel(channel)?.slot;
+        Ok(self
+            .inserts
+            .values()
+            .filter(|insert| insert.channel_slot == slot)
+            .map(|insert| match insert.state {
+                InsertState::Live { latency } => latency,
+                InsertState::Retiring => 0,
+            })
+            .sum())
+    }
+
+    pub fn has_insert(&mut self, id: InsertId) -> bool {
+        self.reclaim();
+        self.inserts.contains_key(&id)
     }
 
     pub fn add_aux(&mut self) -> Result<(BusId, Reader), ControlError> {
@@ -151,7 +269,7 @@ impl Control {
 
     pub fn add_mix_minus(&mut self, channel: ChannelId) -> Result<(BusId, Reader), ControlError> {
         self.reclaim();
-        let channel_slot = self.channel_slot(channel)?;
+        let channel_slot = self.channel(channel)?.slot;
         self.add_bus(BusKind::MixMinus { channel_slot })
     }
 
@@ -192,7 +310,7 @@ impl Control {
         tap: Tap,
     ) -> Result<(), ControlError> {
         self.reclaim();
-        let channel = self.channel_slot(channel)?;
+        let channel = self.channel(channel)?.slot;
         let entry = self.bus(bus)?;
         if entry.kind != BusKind::Aux {
             return Err(ControlError::NotAnAux(bus));
@@ -226,7 +344,7 @@ impl Control {
 
     pub fn channel_meter(&mut self, id: ChannelId) -> Result<ChannelMeter, ControlError> {
         self.reclaim();
-        let slot = self.channel_slot(id)?;
+        let slot = self.channel(id)?.slot;
         let reading = self.meters.read().channels[slot];
         Ok(ChannelMeter {
             peak_dbfs: peak_dbfs(reading.peak),
@@ -262,7 +380,7 @@ impl Control {
             self.config.output_capacity_frames(),
         );
         let bus = Box::new(Bus::new(kind, writer, &self.config));
-        self.send(Command::InsertBus { slot, bus })?;
+        self.send(Command::AddBus { slot, bus })?;
 
         self.bus_slots[slot] = Slot::Used;
         let id = BusId(self.next_id());
@@ -272,7 +390,7 @@ impl Control {
 
     fn change_channel(&mut self, id: ChannelId, change: ChannelChange) -> Result<(), ControlError> {
         self.reclaim();
-        let slot = self.channel_slot(id)?;
+        let slot = self.channel(id)?.slot;
         self.send(Command::Channel { slot, change })
     }
 
@@ -282,10 +400,9 @@ impl Control {
         self.send(Command::Bus { slot, change })
     }
 
-    fn channel_slot(&self, id: ChannelId) -> Result<usize, ControlError> {
+    fn channel(&self, id: ChannelId) -> Result<&ChannelEntry, ControlError> {
         self.channels
             .get(&id)
-            .copied()
             .ok_or(ControlError::UnknownChannel(id))
     }
 
@@ -310,6 +427,10 @@ impl Control {
                 Retired::Channel { slot, channel } => {
                     self.channel_slots[slot] = Slot::Free;
                     drop(channel);
+                }
+                Retired::Insert { id, insert } => {
+                    self.inserts.remove(&id);
+                    drop(insert);
                 }
                 Retired::Bus { slot, bus } => {
                     self.bus_slots[slot] = Slot::Free;

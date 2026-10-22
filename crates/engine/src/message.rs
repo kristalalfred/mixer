@@ -1,15 +1,26 @@
 use crate::bus::Bus;
 use crate::channel::{Channel, Tap};
+use crate::{Insert, InsertId};
 
 pub(crate) enum Command {
-    InsertChannel {
+    AddChannel {
         slot: usize,
         channel: Box<Channel>,
     },
     RemoveChannel {
         slot: usize,
     },
-    InsertBus {
+    AddInsert {
+        channel: usize,
+        id: InsertId,
+        insert: Box<dyn Insert>,
+        latency: u32,
+    },
+    RemoveInsert {
+        channel: usize,
+        id: InsertId,
+    },
+    AddBus {
         slot: usize,
         bus: Box<Bus>,
     },
@@ -47,6 +58,16 @@ pub(crate) enum BusChange {
 }
 
 pub(crate) enum Retired {
-    Channel { slot: usize, channel: Box<Channel> },
-    Bus { slot: usize, bus: Box<Bus> },
+    Channel {
+        slot: usize,
+        channel: Box<Channel>,
+    },
+    Insert {
+        id: InsertId,
+        insert: Box<dyn Insert>,
+    },
+    Bus {
+        slot: usize,
+        bus: Box<Bus>,
+    },
 }

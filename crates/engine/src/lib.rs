@@ -1,4 +1,5 @@
 mod bus;
+mod chain;
 mod channel;
 mod control;
 mod engine;
@@ -20,6 +21,8 @@ pub use mixer_meter::Loudness;
 pub use mixer_strip::Layout;
 
 use meters::MeterFrame;
+
+pub const MAX_INSERTS: usize = 8;
 
 const RAMP_MS: u32 = 10;
 const COMMAND_CAPACITY: usize = 1024;
@@ -67,10 +70,11 @@ pub fn new(config: EngineConfig) -> Result<(Engine, Control, Reader), ControlErr
     }
 
     let (command_sender, command_receiver) = rtrb::RingBuffer::new(COMMAND_CAPACITY);
-    // Claude: every channel and bus object is in exactly one slot, so the queue that
-    // returns them for freeing can never be fuller than the slot count.
+    // Claude: Control keeps every channel, bus and insert in exactly one slot until it
+    // frees the object, with MAX_INSERTS insert slots per channel slot, so the queue
+    // that returns them for freeing can never be fuller than the slot count.
     let (retired_sender, retired_receiver) =
-        rtrb::RingBuffer::new(config.max_channels + config.max_buses);
+        rtrb::RingBuffer::new(config.max_channels * (MAX_INSERTS + 1) + config.max_buses);
     let (meter_input, meter_output) = triple_buffer::triple_buffer(&MeterFrame::new(&config));
     let (program_writer, program_reader) =
         mixer_bridge::ring(2, config.sample_rate, config.output_capacity_frames());

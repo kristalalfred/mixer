@@ -3,8 +3,9 @@ use crate::Layout;
 // Claude: the engine calls process on its audio thread with exactly one block of
 // the channel's audio, interleaved in the layout the insert was built for, so it
 // must not allocate, lock or block. It is built and dropped on the control thread.
-// retire runs once on the audio thread after the last process call when the engine
-// removes the insert or its channel, but not when the engine itself is dropped.
+// retire runs exactly once after the last process call, on the audio thread or on
+// the thread dropping the engine, before the engine hands the insert back to
+// Control; has_insert stays true until Control has dropped it.
 pub trait Insert: Send {
     fn process(&mut self, audio: &mut [f32]);
 

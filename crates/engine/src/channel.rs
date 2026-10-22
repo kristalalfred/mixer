@@ -1,4 +1,5 @@
 use crate::EngineConfig;
+use crate::chain::InsertChain;
 use mixer_bridge::Retimer;
 use mixer_dsp::Ramp;
 use mixer_meter::PeakMeter;
@@ -33,6 +34,7 @@ impl Send {
 pub(crate) struct Channel {
     input: Retimer,
     trim: Ramp,
+    inserts: InsertChain,
     strip: Strip,
     program: Ramp,
     sends: Vec<Send>,
@@ -52,6 +54,7 @@ impl Channel {
         Self {
             input,
             trim: Ramp::new(1.0, ramp_samples),
+            inserts: InsertChain::new(layout, config),
             strip: Strip::new(layout, ramp_samples),
             program: Ramp::new(1.0, ramp_samples),
             sends: (0..config.max_buses)
@@ -69,6 +72,10 @@ impl Channel {
 
     pub fn set_trim(&mut self, gain: f32) {
         self.trim.set(gain);
+    }
+
+    pub fn inserts_mut(&mut self) -> &mut InsertChain {
+        &mut self.inserts
     }
 
     pub fn strip_mut(&mut self) -> &mut Strip {
@@ -112,6 +119,7 @@ impl Channel {
         self.input.read(&mut self.input_block, time);
         self.trim
             .apply(&mut self.input_block, self.strip.layout().channels());
+        self.inserts.process(&mut self.input_block);
         let peak = self
             .strip
             .process(&self.input_block, &mut self.pre, &mut self.post);

@@ -1,8 +1,10 @@
 use mixer_engine::{
-    ChannelId, ChannelSpec, Control, ControlError, Engine, EngineConfig, Layout, Reader, Tap,
-    Writer,
+    ChannelId, ChannelSpec, Control, ControlError, Engine, EngineConfig, Insert, InsertId,
+    InsertSpec, Layout, Reader, Tap, Writer,
 };
+use std::f32::consts::FRAC_1_SQRT_2;
 use std::f64::consts::TAU;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const RATE: u32 = 48_000;
@@ -84,6 +86,16 @@ impl Rig {
         id
     }
 
+    fn insert<I: Insert + 'static>(
+        &mut self,
+        channel: ChannelId,
+        build: impl FnOnce(&InsertSpec) -> I,
+    ) -> InsertId {
+        self.control
+            .add_insert(channel, |spec| Ok::<_, ControlError>(build(spec)))
+            .unwrap()
+    }
+
     fn listen(&mut self, reader: Reader) -> usize {
         self.outputs.push(Captured {
             reader,
@@ -121,6 +133,70 @@ impl Rig {
         for output in &mut self.outputs {
             output.samples.clear();
         }
+    }
+}
+
+struct Affine {
+    scale: f32,
+    offset: f32,
+}
+
+impl Affine {
+    fn scale(scale: f32) -> Self {
+        Self { scale, offset: 0.0 }
+    }
+
+    fn offset(offset: f32) -> Self {
+        Self { scale: 1.0, offset }
+    }
+}
+
+impl Insert for Affine {
+    fn process(&mut self, audio: &mut [f32]) {
+        for sample in audio {
+            *sample = *sample * self.scale + self.offset;
+        }
+    }
+}
+
+struct Delay {
+    line: Vec<f32>,
+    position: usize,
+    frames: u32,
+}
+
+impl Delay {
+    fn new(frames: u32, spec: &InsertSpec) -> Self {
+        Self {
+            line: vec![0.0; frames as usize * spec.layout.channels()],
+            position: 0,
+            frames,
+        }
+    }
+}
+
+impl Insert for Delay {
+    fn process(&mut self, audio: &mut [f32]) {
+        for sample in audio {
+            std::mem::swap(sample, &mut self.line[self.position]);
+            self.position = (self.position + 1) % self.line.len();
+        }
+    }
+
+    fn latency(&self) -> u32 {
+        self.frames
+    }
+}
+
+struct Probe {
+    seen: Arc<Mutex<Vec<f32>>>,
+}
+
+impl Insert for Probe {
+    fn process(&mut self, audio: &mut [f32]) {
+        let mut seen = self.seen.lock().unwrap();
+        seen.clear();
+        seen.extend_from_slice(audio);
     }
 }
 
@@ -280,4 +356,259 @@ fn sends_only_reach_aux_buses() {
         rig.control.set_send(channel, minus, 0.0, Tap::PreFader),
         Err(ControlError::NotAnAux(_))
     ));
+}
+
+const CENTRED: f32 = FRAC_1_SQRT_2;
+
+fn assert_near(actual: &[f32], expected: f32) {
+    for sample in actual {
+        assert!((sample - expected).abs() < 1e-3, "{sample} != {expected}");
+    }
+}
+
+#[test]
+fn an_insert_processes_the_channel_on_its_way_to_program() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let channel = rig.add(Layout::Mono, 0.0, 0.5);
+    rig.insert(channel, |_| Affine::scale(-1.0));
+    rig.settle();
+    assert_near(&rig.run_program(100), -0.5 * CENTRED);
+}
+
+#[test]
+fn inserts_run_in_the_order_they_were_added() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let channel = rig.add(Layout::Mono, 0.0, 0.5);
+    rig.insert(channel, |_| Affine::scale(2.0));
+    rig.insert(channel, |_| Affine::offset(0.1));
+    rig.settle();
+    assert_near(&rig.run_program(100), (0.5 * 2.0 + 0.1) * CENTRED);
+}
+
+#[test]
+fn inserts_see_trim_but_not_the_fader() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let channel = rig.add(Layout::Mono, 0.0, 0.5);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probe = Probe { seen: seen.clone() };
+    rig.insert(channel, |_| probe);
+    rig.control
+        .set_trim(channel, 20.0 * 0.5f32.log10())
+        .unwrap();
+    rig.control.set_fader(channel, -20.0).unwrap();
+    rig.settle();
+
+    let program = rig.run_program(10);
+    assert_near(&seen.lock().unwrap(), 0.25);
+    assert_near(&program, 0.25 * CENTRED * 0.1);
+}
+
+#[test]
+fn adding_and_removing_an_insert_is_ramped() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let channel = rig.add(Layout::Mono, 0.0, 0.5);
+    rig.settle();
+
+    let flip = rig.insert(channel, |_| Affine::scale(-1.0));
+    let adding = left(&rig.run_program(50));
+    rig.control.remove_insert(flip).unwrap();
+    let removing = left(&rig.run_program(50));
+
+    let level = 0.5 * CENTRED;
+    let ramp_step = 2.0 * level / 480.0;
+    assert!(largest_step(&adding) < ramp_step * 1.1);
+    assert!(largest_step(&removing) < ramp_step * 1.1);
+    assert_near(&adding[adding.len() - 480..], -level);
+    assert_near(&removing[removing.len() - 480..], level);
+}
+
+#[test]
+fn removing_an_insert_while_it_fades_in_turns_back_smoothly() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let channel = rig.add(Layout::Mono, 0.0, 0.5);
+    rig.settle();
+
+    let flip = rig.insert(channel, |_| Affine::scale(-1.0));
+    rig.run(4);
+    rig.control.remove_insert(flip).unwrap();
+    let program = left(&rig.run_program(50));
+
+    let level = 0.5 * CENTRED;
+    assert!(largest_step(&program) < 2.0 * level / 480.0 * 1.1);
+    assert_near(&program[program.len() - 480..], level);
+}
+
+#[test]
+fn channel_latency_sums_the_live_inserts() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let channel = rig.add(Layout::Stereo, 0.0, 0.5);
+    rig.insert(channel, |spec| Delay::new(960, spec));
+    let short = rig.insert(channel, |spec| Delay::new(100, spec));
+    rig.insert(channel, |_| Affine::scale(1.0));
+    assert_eq!(rig.control.channel_latency(channel).unwrap(), 1060);
+
+    rig.control.remove_insert(short).unwrap();
+    assert_eq!(rig.control.channel_latency(channel).unwrap(), 960);
+    assert!(matches!(
+        rig.control.remove_insert(short),
+        Err(ControlError::UnknownInsert(id)) if id == short
+    ));
+
+    rig.control.remove_channel(channel).unwrap();
+    assert!(matches!(
+        rig.control.channel_latency(channel),
+        Err(ControlError::UnknownChannel(_))
+    ));
+}
+
+#[test]
+fn mix_minus_cancels_a_guest_with_an_insert() {
+    let mut rig = Rig::new(EngineConfig::default());
+    rig.add(Layout::Mono, 440.0, 0.5);
+    let guest = rig.add(Layout::Mono, 1000.0, 0.5);
+    rig.insert(guest, |_| Affine::scale(0.5));
+    let (_, reader) = rig.control.add_mix_minus(guest).unwrap();
+    let minus = rig.listen(reader);
+    rig.settle();
+
+    rig.run(1000);
+    let program = left(&rig.take(PROGRAM));
+    let guest_return = left(&rig.take(minus));
+
+    assert!((tone_amplitude(&program, 1000.0) - 0.25 * CENTRED as f64).abs() < 0.01);
+    assert!(tone_amplitude(&guest_return, 1000.0) < 1e-5);
+    let host_in_program = tone_amplitude(&program, 440.0);
+    assert!((tone_amplitude(&guest_return, 440.0) - host_in_program).abs() < 1e-5);
+}
+
+#[test]
+fn aux_sends_carry_the_insert_output() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let channel = rig.add(Layout::Stereo, 0.0, 0.5);
+    rig.insert(channel, |_| Affine::scale(-1.0));
+    let (pre_bus, reader) = rig.control.add_aux().unwrap();
+    let pre = rig.listen(reader);
+    let (post_bus, reader) = rig.control.add_aux().unwrap();
+    let post = rig.listen(reader);
+    rig.control
+        .set_send(channel, pre_bus, 0.0, Tap::PreFader)
+        .unwrap();
+    rig.control
+        .set_send(channel, post_bus, 0.0, Tap::PostFader)
+        .unwrap();
+    rig.control
+        .set_fader(channel, 20.0 * 0.5f32.log10())
+        .unwrap();
+    rig.settle();
+
+    rig.run(100);
+    assert_near(&rig.take(pre), -0.5);
+    assert_near(&rig.take(post), -0.25);
+}
+
+#[test]
+fn the_channel_meter_reads_after_the_inserts() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let channel = rig.add(Layout::Stereo, 0.0, 0.25);
+    rig.insert(channel, |_| Affine::scale(2.0));
+    rig.settle();
+
+    let meter = rig.control.channel_meter(channel).unwrap();
+    let expected = 20.0 * 0.5f32.log10();
+    assert!((meter.peak_dbfs[0] - expected).abs() < 0.01, "{meter:?}");
+    assert!((meter.peak_dbfs[1] - expected).abs() < 0.01, "{meter:?}");
+}
+
+#[test]
+fn build_receives_the_channel_layout_rate_and_block_size() {
+    let config = EngineConfig {
+        sample_rate: 44_100,
+        block_size: 64,
+        ..EngineConfig::default()
+    };
+    let (mut engine, mut control, _program) = mixer_engine::new(config.clone()).unwrap();
+    for layout in [Layout::Mono, Layout::Stereo] {
+        let (channel, _writer) = control
+            .add_channel(ChannelSpec::new(layout, 48_000))
+            .unwrap();
+        let mut built = None;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        control
+            .add_insert(channel, |spec| {
+                built = Some(*spec);
+                Ok::<_, ControlError>(Probe { seen: seen.clone() })
+            })
+            .unwrap();
+        engine.process(Duration::ZERO);
+
+        assert_eq!(
+            built,
+            Some(InsertSpec {
+                sample_rate: config.sample_rate,
+                block_size: config.block_size,
+                layout,
+            })
+        );
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            config.block_size * layout.channels()
+        );
+    }
+}
+
+#[test]
+fn a_latent_insert_never_dips_a_constant_signal() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let channel = rig.add(Layout::Mono, 0.0, 0.5);
+    rig.settle();
+    let floor = rig.run_program(20).into_iter().fold(f32::MAX, f32::min);
+
+    let delay = rig.insert(channel, |spec| Delay::new(960, spec));
+    let adding = rig.run_program(60);
+    rig.control.remove_insert(delay).unwrap();
+    let removing = rig.run_program(30);
+
+    for sample in adding.iter().chain(&removing) {
+        assert!(*sample >= floor - 1e-6, "{sample} dipped below {floor}");
+    }
+}
+
+#[test]
+fn a_latent_insert_crossfades_a_tone_without_steps() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let hz = 25.0;
+    let channel = rig.add(Layout::Mono, hz, 0.5);
+    rig.settle();
+    let period = (RATE as f64 / hz) as usize;
+    let dry = left(&rig.run_program(period / BLOCK));
+
+    let delay = rig.insert(channel, |spec| Delay::new(period as u32 / 2, spec));
+    let adding = left(&rig.run_program(2 * period / BLOCK));
+    rig.control.remove_insert(delay).unwrap();
+    let removing = left(&rig.run_program(period / BLOCK));
+
+    for (wet, dry) in adding[period..].iter().zip(&dry) {
+        assert!((wet + dry).abs() < 1e-3, "half a period late is inverted");
+    }
+    let amplitude = 0.5 * CENTRED;
+    let tone_step = amplitude * (TAU * hz / RATE as f64) as f32;
+    let crossfade_step = 2.0 * amplitude / 480.0;
+    let everything: Vec<f32> = [dry, adding, removing].concat();
+    assert!(largest_step(&everything) < (tone_step + crossfade_step) * 1.05);
+}
+
+#[test]
+fn removing_a_middle_insert_keeps_the_others_in_order() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let channel = rig.add(Layout::Mono, 0.0, 0.5);
+    rig.insert(channel, |_| Affine::scale(2.0));
+    let middle = rig.insert(channel, |_| Affine::scale(-1.0));
+    rig.insert(channel, |_| Affine::offset(0.3));
+    rig.insert(channel, |_| Affine::scale(0.5));
+    rig.settle();
+    assert_near(&rig.run_program(10), (-0.5 * 2.0 + 0.3) * 0.5 * CENTRED);
+
+    rig.control.remove_insert(middle).unwrap();
+    rig.settle();
+    assert_near(&rig.run_program(10), (0.5 * 2.0 + 0.3) * 0.5 * CENTRED);
 }

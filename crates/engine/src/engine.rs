@@ -1,8 +1,8 @@
-use crate::EngineConfig;
 use crate::bus::{Bus, BusKind, BusOutput};
 use crate::channel::Channel;
 use crate::message::{ChannelChange, Command, Retired};
 use crate::meters::{BusReading, ChannelReading, MeterFrame};
+use crate::{EngineConfig, Insert, InsertId};
 use mixer_bridge::Writer;
 use mixer_meter::LoudnessMeter;
 use rtrb::{Consumer, Producer};
@@ -90,13 +90,13 @@ impl Engine {
         self.loudness.process(&self.program_mix);
 
         self.publish_meters();
-        self.retire_removed_channels();
+        self.hand_back_finished();
     }
 
     fn apply_commands(&mut self) {
         while let Ok(command) = self.commands.pop() {
             match command {
-                Command::InsertChannel { slot, channel } => {
+                Command::AddChannel { slot, channel } => {
                     debug_assert!(self.channels[slot].is_none());
                     self.channels[slot] = Some(channel);
                 }
@@ -105,7 +105,21 @@ impl Engine {
                         channel.remove();
                     }
                 }
-                Command::InsertBus { slot, bus } => {
+                Command::AddInsert {
+                    channel,
+                    id,
+                    insert,
+                    latency,
+                } => match &mut self.channels[channel] {
+                    Some(channel) => channel.inserts_mut().add(id, insert, latency),
+                    None => hand_back_insert(&mut self.retired, id, insert),
+                },
+                Command::RemoveInsert { channel, id } => {
+                    if let Some(channel) = &mut self.channels[channel] {
+                        channel.inserts_mut().remove(id);
+                    }
+                }
+                Command::AddBus { slot, bus } => {
                     debug_assert!(self.buses[slot].is_none());
                     for channel in self.channels.iter_mut().flatten() {
                         channel.clear_send(slot);
@@ -114,7 +128,7 @@ impl Engine {
                 }
                 Command::RemoveBus { slot } => {
                     if let Some(bus) = self.buses[slot].take() {
-                        self.retire(Retired::Bus { slot, bus });
+                        hand_back(&mut self.retired, Retired::Bus { slot, bus });
                     }
                 }
                 Command::Channel { slot, change } => {
@@ -176,19 +190,45 @@ impl Engine {
         self.meters.publish();
     }
 
-    fn retire_removed_channels(&mut self) {
-        for slot in 0..self.channels.len() {
-            let removed = self.channels[slot]
-                .as_ref()
-                .is_some_and(|channel| channel.is_removed());
-            if removed && let Some(channel) = self.channels[slot].take() {
-                self.retire(Retired::Channel { slot, channel });
+    fn hand_back_finished(&mut self) {
+        for (slot, entry) in self.channels.iter_mut().enumerate() {
+            let Some(channel) = entry else { continue };
+            while let Some((id, insert)) = channel.inserts_mut().take_finished() {
+                hand_back_insert(&mut self.retired, id, insert);
+            }
+            if channel.is_removed()
+                && let Some(mut channel) = entry.take()
+            {
+                for (id, insert) in channel.inserts_mut().take_all() {
+                    hand_back_insert(&mut self.retired, id, insert);
+                }
+                hand_back(&mut self.retired, Retired::Channel { slot, channel });
             }
         }
     }
+}
 
-    fn retire(&mut self, retired: Retired) {
-        let pushed = self.retired.push(retired);
-        debug_assert!(pushed.is_ok(), "the retired queue has room for every slot");
+impl Drop for Engine {
+    fn drop(&mut self) {
+        while let Ok(command) = self.commands.pop() {
+            if let Command::AddInsert { id, insert, .. } = command {
+                hand_back_insert(&mut self.retired, id, insert);
+            }
+        }
+        for channel in self.channels.iter_mut().flatten() {
+            for (id, insert) in channel.inserts_mut().take_all() {
+                hand_back_insert(&mut self.retired, id, insert);
+            }
+        }
     }
+}
+
+fn hand_back_insert(retired: &mut Producer<Retired>, id: InsertId, mut insert: Box<dyn Insert>) {
+    insert.retire();
+    hand_back(retired, Retired::Insert { id, insert });
+}
+
+fn hand_back(retired: &mut Producer<Retired>, object: Retired) {
+    let pushed = retired.push(object);
+    debug_assert!(pushed.is_ok(), "the retired queue has room for every slot");
 }
