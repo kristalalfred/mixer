@@ -9,6 +9,7 @@ use clack_host::prelude::{PluginAudioConfiguration, PluginEntry, PluginInstance}
 use mixer_engine::InsertSpec;
 use rtrb::{Producer, RingBuffer};
 use std::ffi::CString;
+use std::io::Write;
 
 const QUEUED_CHANGES: usize = 256;
 
@@ -167,8 +168,10 @@ impl Plugin {
 
 impl Drop for Plugin {
     fn drop(&mut self) {
+        // Claude: eprintln! panics when stderr is a closed pipe, and a panic here aborts.
         if self.instance.is_active() && self.instance.try_deactivate().is_err() {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "mixer-clap: {} was dropped while its processor was alive, so clack leaks the plugin instance instead of destroying it",
                 self.name
             );
