@@ -1,4 +1,4 @@
-use clack_extensions::params::{ParamInfoBuffer, PluginParams};
+use clack_extensions::params::{ParamInfoBuffer, ParamInfoFlags, PluginParams};
 use clack_host::events::Pckn;
 use clack_host::events::event_types::ParamValueEvent;
 use clack_host::plugin::PluginMainThreadHandle;
@@ -8,6 +8,8 @@ use std::ffi::CString;
 pub(crate) struct Param {
     id: ClapId,
     pub(crate) name: String,
+    bare_name: String,
+    pub(crate) read_only: bool,
     min: f64,
     max: f64,
 }
@@ -42,6 +44,11 @@ impl Change {
     }
 }
 
+pub(crate) enum Missing {
+    Unknown,
+    Ambiguous(Vec<String>),
+}
+
 pub(crate) struct Params {
     extension: Option<PluginParams>,
     list: Vec<Param>,
@@ -55,9 +62,17 @@ impl Params {
             let mut buffer = ParamInfoBuffer::new();
             for index in 0..params.count(plugin) {
                 if let Some(info) = params.get_info(plugin, index, &mut buffer) {
+                    let bare_name = String::from_utf8_lossy(info.name).into_owned();
+                    let module = String::from_utf8_lossy(info.module);
                     list.push(Param {
                         id: info.id,
-                        name: String::from_utf8_lossy(info.name).into_owned(),
+                        name: if module.is_empty() {
+                            bare_name.clone()
+                        } else {
+                            format!("{module}/{bare_name}")
+                        },
+                        bare_name,
+                        read_only: info.flags.contains(ParamInfoFlags::IS_READONLY),
                         min: info.min_value,
                         max: info.max_value,
                     });
@@ -67,11 +82,27 @@ impl Params {
         Params { extension, list }
     }
 
-    pub(crate) fn find(&self, name: &str) -> Option<&Param> {
-        let name = name.to_lowercase();
-        self.list
-            .iter()
-            .find(|param| param.name.to_lowercase() == name)
+    // Claude: CLAP lets parameters in different modules share a name, so a bare name
+    // has to be unique and the module-qualified one always is.
+    pub(crate) fn find(&self, query: &str) -> Result<&Param, Missing> {
+        let query = query.to_lowercase();
+        let named = |name: fn(&Param) -> &str| -> Vec<&Param> {
+            self.list
+                .iter()
+                .filter(|param| name(param).to_lowercase() == query)
+                .collect()
+        };
+        let mut matches = named(|param| &param.name);
+        if matches.is_empty() {
+            matches = named(|param| &param.bare_name);
+        }
+        match matches.as_slice() {
+            [] => Err(Missing::Unknown),
+            [only] => Ok(only),
+            several => Err(Missing::Ambiguous(
+                several.iter().map(|param| param.name.clone()).collect(),
+            )),
+        }
     }
 
     pub(crate) fn names(&self) -> Vec<String> {

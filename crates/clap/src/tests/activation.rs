@@ -1,5 +1,5 @@
 use super::fixture::{
-    self, Behaviour, LATENCY, NAME, Ports, channel_sign, db_factor, default_factor,
+    self, BAND_TWO_GAIN, Behaviour, LATENCY, NAME, Ports, channel_sign, db_factor, default_factor,
     mono_and_stereo, topology,
 };
 use super::{BLOCK, assert_scaled, block, spec};
@@ -155,6 +155,41 @@ fn parameter_errors_name_what_went_wrong() {
             "{text:?} was not refused as non-finite"
         );
     }
+}
+
+#[test]
+fn parameters_that_share_a_name_are_told_apart_by_their_module() {
+    let (mut plugin, probe) = fixture::open(mono_and_stereo(), Behaviour::BandedParams);
+    let mut processor = plugin.activate(&spec(Layout::Mono)).unwrap();
+    match plugin.set("Gain", "-6") {
+        Err(ClapError::AmbiguousParameter { candidates, .. }) => {
+            assert_eq!(candidates, ["Band 1/Gain", "Band 2/Gain"]);
+        }
+        other => panic!("expected an ambiguous parameter, got {other:?}"),
+    }
+    plugin.set("band 2/gain", "-6").unwrap();
+    processor.process(&mut block(Layout::Mono, 0));
+    assert_eq!(probe.last_param(), Some(BAND_TWO_GAIN));
+    match plugin.set("Volume", "-6") {
+        Err(ClapError::UnknownParameter { available, .. }) => {
+            assert_eq!(available, ["Band 1/Gain", "Band 2/Gain", "Meter"]);
+        }
+        other => panic!("expected an unknown parameter, got {other:?}"),
+    }
+    processor.retire();
+}
+
+#[test]
+fn a_read_only_parameter_refuses_changes_before_they_reach_the_plugin() {
+    let (mut plugin, probe) = fixture::open(mono_and_stereo(), Behaviour::BandedParams);
+    let mut processor = plugin.activate(&spec(Layout::Mono)).unwrap();
+    assert!(matches!(
+        plugin.set("meter", "-12"),
+        Err(ClapError::ReadOnlyParameter { ref param, .. }) if param == "Meter"
+    ));
+    processor.process(&mut block(Layout::Mono, 0));
+    assert_eq!(probe.last_param(), None);
+    processor.retire();
 }
 
 #[test]

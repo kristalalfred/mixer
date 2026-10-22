@@ -31,6 +31,15 @@ pub enum ClapError {
         name: String,
         available: Vec<String>,
     },
+    AmbiguousParameter {
+        plugin: String,
+        name: String,
+        candidates: Vec<String>,
+    },
+    ReadOnlyParameter {
+        plugin: String,
+        param: String,
+    },
     RejectedValue {
         plugin: String,
         param: String,
@@ -111,6 +120,18 @@ impl fmt::Display for ClapError {
                     f,
                     "{plugin} has no parameter \"{name}\"; its parameters are {available}"
                 )
+            }
+            ClapError::AmbiguousParameter {
+                plugin,
+                name,
+                candidates,
+            } => write!(
+                f,
+                "{plugin} has several parameters called \"{name}\"; name one with its module: {}",
+                candidates.join(", ")
+            ),
+            ClapError::ReadOnlyParameter { plugin, param } => {
+                write!(f, "{plugin} does not let hosts change {param}")
             }
             ClapError::RejectedValue {
                 plugin,

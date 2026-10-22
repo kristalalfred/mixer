@@ -18,7 +18,7 @@ use clack_plugin::utils::Cookie;
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::fmt::Write;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, ThreadId};
 
@@ -26,6 +26,8 @@ pub(crate) const NAME: &str = "Test Gain";
 pub(crate) const LATENCY: u32 = 123;
 const ID: &str = "mixer-clap.test.gain";
 const GAIN: ClapId = ClapId::new(7);
+pub(crate) const BAND_TWO_GAIN: ClapId = ClapId::new(8);
+const METER: ClapId = ClapId::new(9);
 const DEFAULT_GAIN: f64 = 0.75;
 const MIN_DB: f64 = -60.0;
 const MAX_DB: f64 = 12.0;
@@ -63,6 +65,7 @@ pub(crate) enum Behaviour {
     FailProcessOnBlock(usize),
     FloodOutputEvents,
     RequestCallbacks,
+    BandedParams,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +115,7 @@ pub(crate) struct Probe {
     overlaps: AtomicUsize,
     processed: AtomicUsize,
     main_thread_callbacks: AtomicUsize,
+    last_param: AtomicU32,
 }
 
 impl Probe {
@@ -123,6 +127,7 @@ impl Probe {
             overlaps: AtomicUsize::new(0),
             processed: AtomicUsize::new(0),
             main_thread_callbacks: AtomicUsize::new(0),
+            last_param: AtomicU32::new(u32::MAX),
         }
     }
 
@@ -164,6 +169,10 @@ impl Probe {
 
     pub(crate) fn main_thread_callbacks(&self) -> usize {
         self.main_thread_callbacks.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn last_param(&self) -> Option<ClapId> {
+        ClapId::from_raw(self.last_param.load(Ordering::SeqCst))
     }
 }
 
@@ -374,19 +383,37 @@ impl PluginLatencyImpl for MainThread<'_> {
     }
 }
 
+impl MainThread<'_> {
+    fn params(&self) -> &'static [(ClapId, &'static [u8], &'static [u8], ParamInfoFlags)] {
+        match self.shared.behaviour {
+            Behaviour::BandedParams => &[
+                (GAIN, b"Gain", b"Band 1", ParamInfoFlags::IS_AUTOMATABLE),
+                (
+                    BAND_TWO_GAIN,
+                    b"Gain",
+                    b"Band 2",
+                    ParamInfoFlags::IS_AUTOMATABLE,
+                ),
+                (METER, b"Meter", b"", ParamInfoFlags::IS_READONLY),
+            ],
+            _ => &[(GAIN, b"Gain", b"", ParamInfoFlags::IS_AUTOMATABLE)],
+        }
+    }
+}
+
 impl PluginMainThreadParams for MainThread<'_> {
     fn count(&self) -> u32 {
-        1
+        self.params().len() as u32
     }
 
     fn get_info(&self, param_index: u32, info: &mut ParamInfoWriter) {
-        if param_index == 0 {
+        if let Some(&(id, name, module, flags)) = self.params().get(param_index as usize) {
             info.set(&ParamInfo {
-                id: GAIN,
-                flags: ParamInfoFlags::IS_AUTOMATABLE,
+                id,
+                flags,
                 cookie: Cookie::empty(),
-                name: b"Gain",
-                module: b"",
+                name,
+                module,
                 min_value: 0.0,
                 max_value: 1.0,
                 default_value: DEFAULT_GAIN,
@@ -408,7 +435,7 @@ impl PluginMainThreadParams for MainThread<'_> {
     }
 
     fn text_to_value(&self, param_id: ClapId, text: &CStr) -> Option<f64> {
-        if param_id != GAIN {
+        if !self.params().iter().any(|&(id, ..)| id == param_id) {
             return None;
         }
         let db: f64 = text
@@ -463,9 +490,16 @@ impl<'a> PluginAudioProcessor<'a, Shared, MainThread<'a>> for Processor<'a> {
         let _role = self.shared.probe.audio_role();
         let block = self.shared.probe.processed.fetch_add(1, Ordering::SeqCst);
         for event in events.input {
-            if let Some(change) = event.as_event::<ParamValueEvent>()
-                && change.param_id() == Some(GAIN)
-            {
+            let Some(change) = event.as_event::<ParamValueEvent>() else {
+                continue;
+            };
+            if let Some(id) = change.param_id() {
+                self.shared
+                    .probe
+                    .last_param
+                    .store(id.get(), Ordering::SeqCst);
+            }
+            if change.param_id() == Some(GAIN) {
                 self.gain = change.value();
             }
         }

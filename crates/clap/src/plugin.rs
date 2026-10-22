@@ -1,7 +1,7 @@
 use crate::discovery::{self, Catalog, Mismatch};
 use crate::error::{ClapError, Failure};
 use crate::host::{self, Host, Shared};
-use crate::params::{Change, Params};
+use crate::params::{Change, Missing, Params};
 use crate::ports::{self, Offered};
 use crate::processor::Processor;
 use clack_extensions::latency::PluginLatency;
@@ -115,14 +115,24 @@ impl Plugin {
     }
 
     pub fn set(&mut self, param: &str, value: &str) -> Result<(), ClapError> {
-        let target = self
-            .params
-            .find(param)
-            .ok_or_else(|| ClapError::UnknownParameter {
+        let target = self.params.find(param).map_err(|missing| match missing {
+            Missing::Unknown => ClapError::UnknownParameter {
                 plugin: self.name.clone(),
                 name: param.to_string(),
                 available: self.params.names(),
-            })?;
+            },
+            Missing::Ambiguous(candidates) => ClapError::AmbiguousParameter {
+                plugin: self.name.clone(),
+                name: param.to_string(),
+                candidates,
+            },
+        })?;
+        if target.read_only {
+            return Err(ClapError::ReadOnlyParameter {
+                plugin: self.name.clone(),
+                param: target.name.clone(),
+            });
+        }
         let converted = self
             .params
             .text_to_value(&self.instance.plugin_handle(), target, value)
