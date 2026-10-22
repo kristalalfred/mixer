@@ -592,6 +592,39 @@ fn a_latent_insert_never_dips_a_constant_signal() {
     }
 }
 
+struct Silent {
+    latency: u32,
+}
+
+impl Insert for Silent {
+    fn process(&mut self, audio: &mut [f32]) {
+        audio.fill(0.0);
+    }
+
+    fn latency(&self) -> u32 {
+        self.latency
+    }
+}
+
+#[test]
+fn a_silent_insert_keeps_the_dry_signal_while_it_warms_up_and_then_fades_it_out() {
+    let mut rig = Rig::new(EngineConfig::default());
+    let channel = rig.add(Layout::Mono, 0.0, 0.5);
+    rig.settle();
+    let dry = 0.5 * CENTRED;
+
+    rig.insert(channel, |_| Silent { latency: 960 });
+    let program = left(&rig.run_program(60));
+    let (warming, rest) = program.split_at(960);
+    let (fading, settled) = rest.split_at(480);
+
+    assert!(warming.iter().all(|sample| (sample - dry).abs() < 1e-6));
+    assert!(fading[0] > 0.99 * dry);
+    assert!(fading.windows(2).all(|pair| pair[1] <= pair[0] + 1e-7));
+    assert!(fading[479].abs() < 1e-6);
+    assert!(settled.iter().all(|sample| sample.abs() < 1e-7));
+}
+
 #[test]
 fn a_latent_insert_crossfades_a_tone_without_steps() {
     let mut rig = Rig::new(EngineConfig::default());
