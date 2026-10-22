@@ -1,0 +1,178 @@
+use super::fixture::{
+    self, Behaviour, LATENCY, NAME, Ports, channel_sign, db_factor, default_factor,
+    mono_and_stereo, topology,
+};
+use super::{BLOCK, assert_scaled, block, spec};
+use crate::ClapError;
+use mixer_engine::{Insert, Layout};
+
+#[test]
+fn mono_activation_runs_the_plugin_on_the_block() {
+    let (mut plugin, _) = fixture::open(mono_and_stereo(), Behaviour::Gain);
+    let mut processor = plugin.activate(&spec(Layout::Mono)).unwrap();
+    let mut audio = block(Layout::Mono, 0);
+    processor.process(&mut audio);
+    assert_scaled(&audio, Layout::Mono, 0, |_| default_factor());
+    processor.retire();
+}
+
+#[test]
+fn stereo_activation_keeps_each_channel_in_place() {
+    let (mut plugin, _) = fixture::open(mono_and_stereo(), Behaviour::Gain);
+    let mut processor = plugin.activate(&spec(Layout::Stereo)).unwrap();
+    for first_frame in [0, BLOCK, 2 * BLOCK] {
+        let mut audio = block(Layout::Stereo, first_frame);
+        processor.process(&mut audio);
+        assert_scaled(&audio, Layout::Stereo, first_frame, |channel| {
+            default_factor() * channel_sign(channel)
+        });
+    }
+    processor.retire();
+}
+
+#[test]
+fn fixed_ports_that_match_are_accepted() {
+    let (mut plugin, _) = fixture::open(Ports::Fixed(topology(&[2], &[2])), Behaviour::Gain);
+    let mut processor = plugin.activate(&spec(Layout::Stereo)).unwrap();
+    let mut audio = block(Layout::Stereo, 0);
+    processor.process(&mut audio);
+    assert_scaled(&audio, Layout::Stereo, 0, |channel| {
+        default_factor() * channel_sign(channel)
+    });
+    processor.retire();
+}
+
+#[test]
+fn a_layout_the_plugin_lacks_is_rejected() {
+    let (mut plugin, _) = fixture::open(Ports::Fixed(topology(&[2], &[2])), Behaviour::Gain);
+    match plugin.activate(&spec(Layout::Mono)) {
+        Err(ClapError::Layout {
+            layout, offered, ..
+        }) => {
+            assert_eq!(layout, Layout::Mono);
+            assert_eq!(offered, ["2 ch in, 2 ch out"]);
+        }
+        other => panic!("expected a layout error, got {:?}", other.err()),
+    }
+
+    let (mut plugin, _) =
+        fixture::open(Ports::Configs(vec![topology(&[2], &[2])]), Behaviour::Gain);
+    assert!(matches!(
+        plugin.activate(&spec(Layout::Mono)),
+        Err(ClapError::Layout { .. })
+    ));
+}
+
+#[test]
+fn a_configuration_with_an_extra_port_is_rejected() {
+    let (mut plugin, _) = fixture::open(
+        Ports::Configs(vec![topology(&[1], &[1]), topology(&[2, 2], &[2])]),
+        Behaviour::Gain,
+    );
+    let error = plugin.activate(&spec(Layout::Stereo)).err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "Test Gain cannot run as a stereo insert with one input and one output port; \
+         it offers 1 ch in, 1 ch out; 2 ch and 1 more ports in, 2 ch out"
+    );
+
+    let (mut plugin, _) = fixture::open(Ports::Fixed(topology(&[2], &[2, 1])), Behaviour::Gain);
+    assert!(matches!(
+        plugin.activate(&spec(Layout::Stereo)),
+        Err(ClapError::Layout { .. })
+    ));
+}
+
+#[test]
+fn a_plugin_runs_as_one_insert_only() {
+    let (mut plugin, _) = fixture::open(mono_and_stereo(), Behaviour::Gain);
+    let _processor = plugin.activate(&spec(Layout::Mono)).unwrap();
+    assert!(matches!(
+        plugin.activate(&spec(Layout::Mono)),
+        Err(ClapError::Activation { .. })
+    ));
+}
+
+#[test]
+fn latency_reaches_the_insert() {
+    let (mut plugin, _) = fixture::open(mono_and_stereo(), Behaviour::Gain);
+    let processor = plugin.activate(&spec(Layout::Mono)).unwrap();
+    assert_eq!(processor.latency(), LATENCY);
+}
+
+#[test]
+fn set_converts_text_and_changes_the_next_block() {
+    let (mut plugin, _) = fixture::open(mono_and_stereo(), Behaviour::Gain);
+    let mut processor = plugin.activate(&spec(Layout::Stereo)).unwrap();
+    let mut audio = block(Layout::Stereo, 0);
+    processor.process(&mut audio);
+
+    for (param, text, db) in [
+        ("gain", "+6", 6.0),
+        ("GAIN", "-12 dB", -12.0),
+        ("Gain", "0.5", 0.5),
+    ] {
+        plugin.set(param, text).unwrap();
+        let mut audio = block(Layout::Stereo, BLOCK);
+        processor.process(&mut audio);
+        assert_scaled(&audio, Layout::Stereo, BLOCK, |channel| {
+            db_factor(db) * channel_sign(channel)
+        });
+    }
+    processor.retire();
+}
+
+#[test]
+fn parameter_errors_name_what_went_wrong() {
+    let (mut plugin, _) = fixture::open(mono_and_stereo(), Behaviour::Gain);
+    assert!(matches!(
+        plugin.set("Gain", "-6"),
+        Err(ClapError::NotActive { .. })
+    ));
+
+    let _processor = plugin.activate(&spec(Layout::Mono)).unwrap();
+    match plugin.set("Volume", "-6") {
+        Err(ClapError::UnknownParameter {
+            plugin, available, ..
+        }) => {
+            assert_eq!(plugin, NAME);
+            assert_eq!(available, ["Gain"]);
+        }
+        other => panic!("expected an unknown parameter, got {other:?}"),
+    }
+    for text in ["loud", "100", "-6\0"] {
+        assert!(
+            matches!(
+                plugin.set("Gain", text),
+                Err(ClapError::RejectedValue { .. })
+            ),
+            "{text:?} was not rejected"
+        );
+    }
+    for text in ["nan", "inf"] {
+        assert!(
+            matches!(plugin.set("Gain", text), Err(ClapError::OutOfRange { .. })),
+            "{text:?} was not refused as non-finite"
+        );
+    }
+}
+
+#[test]
+fn a_full_queue_refuses_more_changes() {
+    let (mut plugin, _) = fixture::open(mono_and_stereo(), Behaviour::Gain);
+    let mut processor = plugin.activate(&spec(Layout::Mono)).unwrap();
+    let mut accepted = 0;
+    let error = loop {
+        match plugin.set("Gain", "-6") {
+            Ok(()) => accepted += 1,
+            Err(error) => break error,
+        }
+    };
+    assert!(matches!(error, ClapError::QueueFull { .. }));
+    assert!(accepted >= 64, "only {accepted} changes fit");
+
+    let mut audio = block(Layout::Mono, 0);
+    processor.process(&mut audio);
+    plugin.set("Gain", "-6").unwrap();
+    processor.retire();
+}

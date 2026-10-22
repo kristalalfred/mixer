@@ -1,0 +1,19 @@
+[package]
+name = "mixer-clap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+clack-extensions = { workspace = true, features = ["clack-host", "audio-ports", "audio-ports-config", "latency", "params"] }
+clack-host.workspace = true
+mixer-engine.workspace = true
+rtrb.workspace = true
+
+[dev-dependencies]
+assert_no_alloc = { workspace = true, features = ["warn_debug"] }
+clack-extensions = { workspace = true, features = ["clack-plugin", "audio-ports", "audio-ports-config", "latency", "params"] }
+clack-host = { workspace = true, features = ["clack-plugin"] }
+clack-plugin.workspace = true
+clap-sys.workspace = true
