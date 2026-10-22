@@ -3,13 +3,15 @@ mod channel;
 mod control;
 mod engine;
 mod ids;
+mod insert;
 mod message;
 mod meters;
 
 pub use channel::Tap;
 pub use control::{ChannelSpec, Control, ControlError};
 pub use engine::Engine;
-pub use ids::{BusId, ChannelId};
+pub use ids::{BusId, ChannelId, InsertId};
+pub use insert::{Insert, InsertSpec};
 pub use meters::{BusMeter, ChannelMeter, ProgramMeter};
 pub use mixer_bridge::{
     BridgeError, Reader, RetimeSpec, RetimeStatus, Retimer, StatusHandle, Writer,
