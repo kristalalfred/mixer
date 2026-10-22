@@ -385,3 +385,30 @@ impl Mixer {
             .ok_or_else(|| DeskError::from(format!("no output named {name}")))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn execute(session: &mut Session, line: &str) {
+        let command = mixer_script::parse_line(line).unwrap().unwrap();
+        session.execute(&command).unwrap();
+    }
+
+    fn loaded_plugins(session: &Session) -> usize {
+        session.mixer.as_ref().unwrap().desk.loaded_plugins()
+    }
+
+    #[test]
+    #[ignore = "needs the installed Voice Modulator"]
+    fn a_removed_plugin_is_released_during_the_run_that_follows() {
+        let mut session = Session::new();
+        execute(&mut session, "channel host mono tone 440 -12");
+        execute(&mut session, r#"insert host voice "Voice Modulator""#);
+        execute(&mut session, "run 200ms");
+        execute(&mut session, "remove voice");
+        assert_eq!(loaded_plugins(&session), 1);
+        execute(&mut session, "run 1s");
+        assert_eq!(loaded_plugins(&session), 0);
+    }
+}
