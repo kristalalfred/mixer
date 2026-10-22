@@ -102,6 +102,16 @@ fn parse_words(words: &[&str]) -> Result<Command> {
                 other => return error(format!("expected pre or post, got `{other}`")),
             },
         },
+        ["insert", channel, name, plugin] => Command::Insert {
+            channel: channel.to_string(),
+            name: name.to_string(),
+            plugin: plugin.to_string(),
+        },
+        ["param", insert, param, value] => Command::Param {
+            insert: insert.to_string(),
+            param: param.to_string(),
+            value: value.to_string(),
+        },
         ["source", channel, change @ ..] => Command::Source {
             channel: channel.to_string(),
             change: match change {
@@ -425,6 +435,36 @@ mod tests {
                 comparison: Comparison::Less(-90.0),
             })
         );
+    }
+
+    #[test]
+    fn reads_inserts_and_parameters_with_quoted_names() {
+        assert_eq!(
+            parse(r#"insert mic voice "Voice Modulator""#),
+            Command::Insert {
+                channel: "mic".into(),
+                name: "voice".into(),
+                plugin: "Voice Modulator".into(),
+            }
+        );
+        assert_eq!(
+            parse("param voice Pitch -5"),
+            Command::Param {
+                insert: "voice".into(),
+                param: "Pitch".into(),
+                value: "-5".into(),
+            }
+        );
+        assert_eq!(
+            parse(r#"param voice "Robot" "85 %""#),
+            Command::Param {
+                insert: "voice".into(),
+                param: "Robot".into(),
+                value: "85 %".into(),
+            }
+        );
+        assert!(parse_line("insert mic voice").is_err());
+        assert!(parse_line("param voice Pitch").is_err());
     }
 
     #[test]

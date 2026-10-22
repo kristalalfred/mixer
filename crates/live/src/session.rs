@@ -20,6 +20,7 @@ const DEVICE_LATENCY: Duration = Duration::from_millis(30);
 const GENERATOR_LATENCY: Duration = Duration::from_millis(50);
 const APP_DEVICE_PATIENCE: Duration = Duration::from_secs(5);
 const SPAGHETTI_DAEMON: &str = "spaghettid";
+pub const MAINTENANCE_INTERVAL: Duration = Duration::from_millis(20);
 
 pub struct View {
     pub clock: String,
@@ -62,6 +63,7 @@ struct Live {
     host: cpal::Host,
     rate: u32,
     started: Instant,
+    notices: Vec<String>,
 }
 
 enum Source {
@@ -84,6 +86,12 @@ enum Output {
     Clock(u64),
     Device { playing: Playing, device: String },
     Lost,
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        drop(self.driver.stop());
+    }
 }
 
 impl LiveSession {
@@ -126,12 +134,27 @@ impl LiveSession {
                 db,
                 tap,
             } => self.live()?.desk.send(channel, aux, *db, *tap)?,
+            Command::Insert {
+                channel,
+                name,
+                plugin,
+            } => self.live()?.desk.add_insert(channel, name, plugin)?,
+            Command::Param {
+                insert,
+                param,
+                value,
+            } => self.live()?.desk.set_param(insert, param, value)?,
             Command::Source { channel, change } => self.live()?.change_source(channel, change)?,
             Command::Play(decl) => self.live()?.play(decl)?,
             Command::Stop(output) => self.live()?.stop(output)?,
             Command::Run(length) => {
-                self.live()?;
-                std::thread::sleep(*length);
+                let live = self.live()?;
+                let end = Instant::now() + *length;
+                while let Some(left) = end.checked_duration_since(Instant::now()) {
+                    std::thread::sleep(left.min(MAINTENANCE_INTERVAL));
+                    let notices = live.desk.maintain();
+                    live.notices.extend(notices);
+                }
             }
             Command::Record { .. } => return error("recording only works in the simulator"),
             Command::Meter(name) => {
@@ -154,6 +177,15 @@ impl LiveSession {
 
     pub fn finish(&mut self) {
         self.live = None;
+    }
+
+    pub fn maintain(&mut self) -> Vec<String> {
+        let Some(live) = &mut self.live else {
+            return Vec::new();
+        };
+        let mut notices = std::mem::take(&mut live.notices);
+        notices.extend(live.desk.maintain());
+        notices
     }
 
     pub fn view(&mut self) -> Result<View> {
@@ -209,6 +241,7 @@ impl Live {
             host,
             rate,
             started: Instant::now(),
+            notices: Vec::new(),
         })
     }
 
@@ -476,6 +509,9 @@ impl Live {
             let _ = write!(text, "\n{}", self.desk.channel_line(&name)?);
             if let Some(source) = self.sources.get(&name) {
                 let _ = write!(text, "  from {}", source.label());
+            }
+            if let Some(line) = self.desk.insert_line(&name)? {
+                let _ = write!(text, "\n{line}");
             }
         }
         for name in outputs {

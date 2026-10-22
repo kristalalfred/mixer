@@ -148,6 +148,15 @@ pub enum Failure {
     ProcessFailed,
 }
 
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Failure::StartRefused => "refused to start processing",
+            Failure::ProcessFailed => "failed while processing",
+        })
+    }
+}
+
 pub(crate) fn layout_name(layout: Layout) -> &'static str {
     match layout {
         Layout::Mono => "mono",

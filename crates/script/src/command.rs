@@ -38,6 +38,16 @@ pub enum Command {
         db: f32,
         tap: Tap,
     },
+    Insert {
+        channel: String,
+        name: String,
+        plugin: String,
+    },
+    Param {
+        insert: String,
+        param: String,
+        value: String,
+    },
     Source {
         channel: String,
         change: SourceChange,

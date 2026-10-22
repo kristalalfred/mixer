@@ -349,6 +349,9 @@ impl eframe::App for Mixer {
                 ui.ctx().request_repaint();
             }
         }
+        if let Some(notice) = joined(self.session.maintain()) {
+            self.notice = Some((notice, Instant::now()));
+        }
         let view = match self.session.view() {
             Ok(view) => view,
             Err(error) => {
@@ -412,6 +415,10 @@ impl eframe::App for Mixer {
     }
 }
 
+fn joined(notices: Vec<String>) -> Option<String> {
+    (!notices.is_empty()).then(|| notices.join("\n"))
+}
+
 fn strip_frame(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(STRIP_WIDTH);
@@ -443,6 +450,19 @@ mod tests {
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn keeps_every_notice_that_arrives_together() {
+        assert_eq!(joined(Vec::new()), None);
+        assert_eq!(
+            joined(vec![
+                "voice on mic is silent".into(),
+                "echo on bed is silent".into()
+            ])
+            .as_deref(),
+            Some("voice on mic is silent\necho on bed is silent")
+        );
+    }
 
     const DEVICE: &str = "Mixer Test";
     const OTHER_OUTPUT: &str = "DELL U2723QE";

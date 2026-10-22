@@ -31,6 +31,7 @@ struct Mixer {
     produced: u64,
     feeds: BTreeMap<String, Feed>,
     captures: BTreeMap<String, Capture>,
+    notices: Vec<String>,
 }
 
 impl Session {
@@ -86,6 +87,16 @@ impl Session {
                 db,
                 tap,
             } => self.mixer()?.desk.send(channel, aux, *db, *tap)?,
+            Command::Insert {
+                channel,
+                name,
+                plugin,
+            } => self.mixer()?.desk.add_insert(channel, name, plugin)?,
+            Command::Param {
+                insert,
+                param,
+                value,
+            } => self.mixer()?.desk.set_param(insert, param, value)?,
             Command::Source { channel, change } => {
                 let feed = self.mixer()?.feed(channel)?;
                 match change {
@@ -141,6 +152,13 @@ impl Session {
         Ok(written)
     }
 
+    pub fn maintain(&mut self) -> Vec<String> {
+        self.mixer
+            .as_mut()
+            .map(|mixer| std::mem::take(&mut mixer.notices))
+            .unwrap_or_default()
+    }
+
     fn mixer(&mut self) -> Result<&mut Mixer> {
         if self.mixer.is_none() {
             self.mixer = Some(Mixer::new(&self.settings)?);
@@ -173,6 +191,7 @@ impl Mixer {
             produced: 0,
             feeds: BTreeMap::new(),
             captures: BTreeMap::from([(PROGRAM.to_string(), Capture::new(program))]),
+            notices: Vec::new(),
         })
     }
 
@@ -289,6 +308,8 @@ impl Mixer {
         for capture in self.captures.values_mut() {
             capture.drain();
         }
+        let notices = self.desk.maintain();
+        self.notices.extend(notices);
         self.ticks += 1;
     }
 
@@ -324,6 +345,9 @@ impl Mixer {
         };
         for name in channels {
             let _ = write!(text, "\n{}", self.desk.channel_line(&name)?);
+            if let Some(line) = self.desk.insert_line(&name)? {
+                let _ = write!(text, "\n{line}");
+            }
         }
         for name in outputs {
             let capture = &self.captures[&name];

@@ -1,0 +1,8 @@
+# Talk through the Voice Modulator on this Mac: the default microphone, a fifth up,
+# on the default output. Use headphones, or the speakers feed back into the microphone.
+# Change it while it runs, for example: param voice Robot 60%
+channel mic mono device default
+insert mic voice "Voice Modulator"
+param voice Pitch 7
+play program
+meter

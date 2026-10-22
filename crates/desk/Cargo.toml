@@ -6,5 +6,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+mixer-clap.workspace = true
 mixer-engine.workspace = true
 mixer-script.workspace = true

@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use mixer_desk::{DeskError, Report};
-use mixer_live::LiveSession;
+use mixer_live::{LiveSession, MAINTENANCE_INTERVAL};
 use mixer_script::{Command, parse_line};
 use mixer_sim::Session;
 use std::fmt::Display;
@@ -8,6 +8,8 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
 
 const SCRIPT_REFERENCE: &str = "\
 Script commands:
@@ -23,6 +25,8 @@ Script commands:
   pan <channel> <-1..1>
   program <channel> on|off
   send <channel> <aux> <db> pre|post
+  insert <channel> <name> <plugin>
+  param <insert> <parameter> <value>
   source <channel> stop | start | drift <ppm> | burst <time>
   play <output> [<device>] [latency <time>]
   play <output> [rate <hz>] [drift <ppm>] [period <time>] [latency <time>]
@@ -43,7 +47,9 @@ Outputs are program, auxes and mix-minus buses. Window metrics cover the last ru
 The simulator plays outputs on simulated devices and has no device sources or clock;
 rms, tone and record need the simulator. Live, the engine runs on the clock device,
 the default output unless given, and play without a device uses the default output.
-Devices and apps are named in full or by a unique part, quoted when the name has spaces.
+Devices, apps and plugins are named in full or by a unique part, quoted when the name has spaces.
+An insert runs a CLAP plugin from the standard CLAP folders or CLAP_PATH on a channel, after
+trim and before mute, pan and fader. The plugin reads param values in its own units, like -5 or 85%.
 An app plays into the mixer through Spaghetti and is silent elsewhere while it is a channel.";
 
 #[derive(Parser)]
@@ -81,7 +87,69 @@ struct Tally {
     failed: usize,
 }
 
-type Execute<'a> = dyn FnMut(&Command) -> Result<Option<Report>, DeskError> + 'a;
+trait Host {
+    fn execute(&mut self, command: &Command) -> Result<Option<Report>, DeskError>;
+
+    fn maintain(&mut self) -> Vec<String>;
+}
+
+impl Host for Session {
+    fn execute(&mut self, command: &Command) -> Result<Option<Report>, DeskError> {
+        Session::execute(self, command)
+    }
+
+    fn maintain(&mut self) -> Vec<String> {
+        Session::maintain(self)
+    }
+}
+
+impl Host for LiveSession {
+    fn execute(&mut self, command: &Command) -> Result<Option<Report>, DeskError> {
+        LiveSession::execute(self, command)
+    }
+
+    fn maintain(&mut self) -> Vec<String> {
+        LiveSession::maintain(self)
+    }
+}
+
+enum Lines<'a> {
+    Reading(io::Lines<Box<dyn BufRead + 'a>>),
+    Waiting(Receiver<io::Result<String>>),
+}
+
+impl<'a> Lines<'a> {
+    fn reading(input: Box<dyn BufRead + 'a>) -> Self {
+        Lines::Reading(input.lines())
+    }
+
+    // Claude: plugins need the main thread now and then even while nobody types,
+    // so stdin is read elsewhere and the host idles between lines.
+    fn waiting_on_stdin() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            for line in io::stdin().lines() {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Lines::Waiting(receiver)
+    }
+
+    fn next(&mut self, host: &mut dyn Host, errors: &mut dyn Write) -> Option<io::Result<String>> {
+        match self {
+            Lines::Reading(lines) => lines.next(),
+            Lines::Waiting(receiver) => loop {
+                match receiver.recv_timeout(MAINTENANCE_INTERVAL) {
+                    Ok(line) => return Some(line),
+                    Err(RecvTimeoutError::Timeout) => maintain(host, errors),
+                    Err(RecvTimeoutError::Disconnected) => return None,
+                }
+            },
+        }
+    }
+}
 
 fn main() -> ExitCode {
     let outcome = match Cli::parse().mode {
@@ -133,11 +201,12 @@ fn simulate(source: &Path) -> io::Result<ExitCode> {
     let mut session = Session::new();
     let mut tally = Tally::default();
     let aborted = run(
-        &mut |command| session.execute(command),
-        input,
+        &mut session,
+        Lines::reading(input),
         source.display(),
         interactive,
         &mut tally,
+        &mut io::stderr(),
     )?;
 
     match session.finish() {
@@ -157,18 +226,30 @@ fn simulate(source: &Path) -> io::Result<ExitCode> {
 fn live(script: Option<&Path>) -> io::Result<ExitCode> {
     let mut session = LiveSession::new();
     let mut tally = Tally::default();
-    let mut execute = |command: &Command| session.execute(command);
     let mut aborted = false;
     if let Some(script) = script {
         let Some(input) = open(script) else {
             return Ok(ExitCode::from(2));
         };
-        aborted = run(&mut execute, input, script.display(), false, &mut tally)?;
+        aborted = run(
+            &mut session,
+            Lines::reading(input),
+            script.display(),
+            false,
+            &mut tally,
+            &mut io::stderr(),
+        )?;
     }
     if !aborted {
         let interactive = io::stdin().is_terminal();
-        let input = Box::new(io::stdin().lock());
-        aborted = run(&mut execute, input, "stdin", interactive, &mut tally)?;
+        aborted = run(
+            &mut session,
+            Lines::waiting_on_stdin(),
+            "stdin",
+            interactive,
+            &mut tally,
+            &mut io::stderr(),
+        )?;
     }
     session.finish();
     conclude(&tally, aborted)
@@ -182,11 +263,12 @@ fn ui(script: Option<&Path>) -> io::Result<ExitCode> {
         };
         let mut tally = Tally::default();
         if run(
-            &mut |command| session.execute(command),
-            input,
+            &mut session,
+            Lines::reading(input),
             script.display(),
             false,
             &mut tally,
+            &mut io::stderr(),
         )? {
             session.finish();
             return Ok(ExitCode::from(2));
@@ -230,28 +312,32 @@ fn conclude(tally: &Tally, aborted: bool) -> io::Result<ExitCode> {
 }
 
 fn run(
-    execute: &mut Execute,
-    input: Box<dyn BufRead + '_>,
+    host: &mut dyn Host,
+    mut lines: Lines,
     source: impl Display,
     interactive: bool,
     tally: &mut Tally,
+    errors: &mut dyn Write,
 ) -> io::Result<bool> {
     let mut out = io::stdout();
     prompt(interactive)?;
-    for (index, line) in input.lines().enumerate() {
+    let mut index = 0;
+    while let Some(line) = lines.next(host, errors) {
+        index += 1;
         let line = match line {
             Ok(line) => line,
             Err(error) => {
-                show_error(format_args!("{source}: {error}"));
+                tell(errors, format_args!("{source}: {error}"));
                 return Ok(true);
             }
         };
         let outcome = parse_line(&line)
             .map_err(|error| error.to_string())
             .and_then(|command| match command {
-                Some(command) => execute(&command).map_err(|error| error.to_string()),
+                Some(command) => host.execute(&command).map_err(|error| error.to_string()),
                 None => Ok(None),
             });
+        maintain(host, errors);
         match outcome {
             Ok(Some(Report::Text(text))) => writeln!(out, "{text}")?,
             Ok(Some(Report::Check { passed: true, text })) => {
@@ -263,18 +349,24 @@ fn run(
                 text,
             })) => {
                 tally.failed += 1;
-                writeln!(out, "FAIL  {source}:{}: {text}", index + 1)?;
+                writeln!(out, "FAIL  {source}:{index}: {text}")?;
             }
             Ok(None) => {}
-            Err(error) if interactive => show_error(error),
+            Err(error) if interactive => tell(errors, error),
             Err(error) => {
-                show_error(format_args!("{source}:{}: {error}", index + 1));
+                tell(errors, format_args!("{source}:{index}: {error}"));
                 return Ok(true);
             }
         }
         prompt(interactive)?;
     }
     Ok(false)
+}
+
+fn maintain(host: &mut dyn Host, errors: &mut dyn Write) {
+    for notice in host.maintain() {
+        tell(errors, notice);
+    }
 }
 
 fn prompt(interactive: bool) -> io::Result<()> {
@@ -286,7 +378,120 @@ fn prompt(interactive: bool) -> io::Result<()> {
     Ok(())
 }
 
-// Claude: eprintln! panics when stderr is a closed pipe, and then there is nowhere left to report to.
 fn show_error(message: impl Display) {
-    let _ = writeln!(io::stderr(), "error: {message}");
+    tell(&mut io::stderr(), message);
+}
+
+// Claude: eprintln! panics when stderr is a closed pipe, and then there is nowhere left to report to.
+fn tell(errors: &mut dyn Write, message: impl Display) {
+    let _ = writeln!(errors, "error: {message}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    #[derive(Default)]
+    struct Counting {
+        executed: usize,
+        maintained: usize,
+        notices: VecDeque<Vec<String>>,
+    }
+
+    impl Host for Counting {
+        fn execute(&mut self, _command: &Command) -> Result<Option<Report>, DeskError> {
+            self.executed += 1;
+            Ok(None)
+        }
+
+        fn maintain(&mut self) -> Vec<String> {
+            self.maintained += 1;
+            self.notices.pop_front().unwrap_or_default()
+        }
+    }
+
+    fn run_with(host: &mut Counting, lines: Lines) -> String {
+        let mut errors = Vec::new();
+        let aborted = run(
+            host,
+            lines,
+            "test",
+            false,
+            &mut Tally::default(),
+            &mut errors,
+        )
+        .unwrap();
+        assert!(!aborted);
+        String::from_utf8(errors).unwrap()
+    }
+
+    #[test]
+    fn maintains_while_nobody_types() {
+        let (sender, receiver) = mpsc::channel();
+        let typist = thread::spawn(move || {
+            thread::sleep(MAINTENANCE_INTERVAL * 10);
+            sender.send(Ok("echo late".to_string())).unwrap();
+        });
+        let mut host = Counting::default();
+        run_with(&mut host, Lines::Waiting(receiver));
+        typist.join().unwrap();
+        assert_eq!(host.executed, 1);
+        assert!(host.maintained >= 5, "maintained {} times", host.maintained);
+    }
+
+    #[test]
+    fn maintains_after_every_command_when_input_never_pauses() {
+        let (sender, receiver) = mpsc::channel();
+        for _ in 0..500 {
+            sender.send(Ok("echo busy".to_string())).unwrap();
+        }
+        drop(sender);
+        let mut host = Counting::default();
+        run_with(&mut host, Lines::Waiting(receiver));
+        assert_eq!(host.executed, 500);
+        assert!(
+            host.maintained >= 500,
+            "maintained {} times",
+            host.maintained
+        );
+    }
+
+    #[test]
+    fn tells_notices_found_while_idle_once_each() {
+        let (sender, receiver) = mpsc::channel();
+        let typist = thread::spawn(move || {
+            thread::sleep(MAINTENANCE_INTERVAL * 5);
+            drop(sender);
+        });
+        let mut host = Counting {
+            notices: VecDeque::from([
+                Vec::new(),
+                vec![
+                    "voice on mic is silent".to_string(),
+                    "echo on bed is silent".to_string(),
+                ],
+            ]),
+            ..Counting::default()
+        };
+        let errors = run_with(&mut host, Lines::Waiting(receiver));
+        typist.join().unwrap();
+        assert_eq!(host.executed, 0);
+        assert_eq!(
+            errors,
+            "error: voice on mic is silent\nerror: echo on bed is silent\n"
+        );
+    }
+
+    #[test]
+    fn tells_notices_found_by_a_command() {
+        let script: Box<dyn BufRead> = Box::new(io::Cursor::new("echo one\necho two\n"));
+        let mut host = Counting {
+            notices: VecDeque::from([vec!["voice on mic is silent".to_string()]]),
+            ..Counting::default()
+        };
+        let errors = run_with(&mut host, Lines::reading(script));
+        assert_eq!((host.executed, host.maintained), (2, 2));
+        assert_eq!(errors, "error: voice on mic is silent\n");
+    }
 }

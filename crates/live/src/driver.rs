@@ -12,6 +12,7 @@ pub(crate) struct Driver {
     _stream: cpal::Stream,
     changes: Producer<Change>,
     retired: Consumer<Direct>,
+    stopped: Consumer<Engine>,
     id: Option<cpal::DeviceId>,
     name: String,
     next_id: u64,
@@ -20,6 +21,7 @@ pub(crate) struct Driver {
 enum Change {
     Add(Direct),
     Remove(u64),
+    Stop,
 }
 
 struct Direct {
@@ -28,7 +30,7 @@ struct Direct {
 }
 
 struct Render {
-    engine: Engine,
+    engine: Option<Engine>,
     block: u64,
     rate: u32,
     channels: usize,
@@ -37,6 +39,7 @@ struct Render {
     outputs: Vec<Direct>,
     changes: Consumer<Change>,
     retire: Producer<Direct>,
+    stop: Producer<Engine>,
     stereo: Vec<f32>,
 }
 
@@ -63,9 +66,10 @@ impl Driver {
         };
         let (changes, incoming) = RingBuffer::new(MAX_DIRECT * 2);
         let (retire, retired) = RingBuffer::new(MAX_DIRECT * 2);
+        let (stop, stopped) = RingBuffer::new(1);
         let mut render = Render {
             block: engine.block_size() as u64,
-            engine,
+            engine: Some(engine),
             rate,
             channels: channels as usize,
             produced: 0,
@@ -73,6 +77,7 @@ impl Driver {
             outputs: Vec::with_capacity(MAX_DIRECT),
             changes: incoming,
             retire,
+            stop,
             stereo: vec![0.0; SCRATCH_FRAMES * 2],
         };
         let name = crate::devices::name(device);
@@ -94,6 +99,7 @@ impl Driver {
             _stream: stream,
             changes,
             retired,
+            stopped,
             id: device.id().ok(),
             name,
             next_id: 0,
@@ -117,7 +123,7 @@ impl Driver {
             .map(|()| id)
             .map_err(|rtrb::PushError::Full(change)| match change {
                 Change::Add(direct) => direct.reader,
-                Change::Remove(_) => unreachable!("only an addition was pushed"),
+                Change::Remove(_) | Change::Stop => unreachable!("only an addition was pushed"),
             })
     }
 
@@ -141,6 +147,20 @@ impl Driver {
         None
     }
 
+    // Claude: the engine comes back here so whoever stops the mixer can drop it on
+    // this thread, instead of wherever the audio device lets go of its callback.
+    pub fn stop(&mut self) -> Option<Engine> {
+        self.changes.push(Change::Stop).ok()?;
+        let deadline = Instant::now() + HANDBACK_TIMEOUT;
+        while Instant::now() < deadline {
+            if let Ok(engine) = self.stopped.pop() {
+                return Some(engine);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        None
+    }
+
     fn reclaim(&mut self) {
         while self.retired.pop().is_ok() {}
     }
@@ -149,11 +169,14 @@ impl Driver {
 impl Render {
     fn run(&mut self, data: &mut [f32], playback: Duration) {
         self.apply_changes();
+        let Some(engine) = &mut self.engine else {
+            data.fill(0.0);
+            return;
+        };
         let frames = data.len() / self.channels;
         while self.produced < self.consumed + frames as u64 {
             let ahead = (self.produced - self.consumed) as usize;
-            self.engine
-                .process(clock::after(playback, ahead, self.rate));
+            engine.process(clock::after(playback, ahead, self.rate));
             self.produced += self.block;
         }
         self.consumed += frames as u64;
@@ -191,6 +214,13 @@ impl Render {
                 Change::Remove(id) => {
                     if let Some(index) = self.outputs.iter().position(|output| output.id == id) {
                         let _ = self.retire.push(self.outputs.swap_remove(index));
+                    }
+                }
+                Change::Stop => {
+                    if let Some(engine) = self.engine.take()
+                        && let Err(rtrb::PushError::Full(engine)) = self.stop.push(engine)
+                    {
+                        self.engine = Some(engine);
                     }
                 }
             }

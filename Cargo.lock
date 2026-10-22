@@ -1752,6 +1752,7 @@ dependencies = [
 name = "mixer-desk"
 version = "0.1.0"
 dependencies = [
+ "mixer-clap",
  "mixer-engine",
  "mixer-script",
 ]
