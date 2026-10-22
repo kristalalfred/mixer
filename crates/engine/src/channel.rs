@@ -32,6 +32,7 @@ impl Send {
 
 pub(crate) struct Channel {
     input: Retimer,
+    trim: Ramp,
     strip: Strip,
     program: Ramp,
     sends: Vec<Send>,
@@ -50,6 +51,7 @@ impl Channel {
         let stereo_block = config.block_size * 2;
         Self {
             input,
+            trim: Ramp::new(1.0, ramp_samples),
             strip: Strip::new(layout, ramp_samples),
             program: Ramp::new(1.0, ramp_samples),
             sends: (0..config.max_buses)
@@ -63,6 +65,10 @@ impl Channel {
             ramp_samples,
             removing: false,
         }
+    }
+
+    pub fn set_trim(&mut self, gain: f32) {
+        self.trim.set(gain);
     }
 
     pub fn strip_mut(&mut self) -> &mut Strip {
@@ -104,6 +110,8 @@ impl Channel {
 
     pub fn process(&mut self, time: Duration) {
         self.input.read(&mut self.input_block, time);
+        self.trim
+            .apply(&mut self.input_block, self.strip.layout().channels());
         let peak = self
             .strip
             .process(&self.input_block, &mut self.pre, &mut self.post);

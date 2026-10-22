@@ -120,7 +120,7 @@ impl Engine {
                 Command::Channel { slot, change } => {
                     if let Some(channel) = &mut self.channels[slot] {
                         match change {
-                            ChannelChange::Trim(gain) => channel.strip_mut().set_trim(gain),
+                            ChannelChange::Trim(gain) => channel.set_trim(gain),
                             ChannelChange::Fader(gain) => channel.strip_mut().set_fader(gain),
                             ChannelChange::Mute(muted) => channel.strip_mut().set_mute(muted),
                             ChannelChange::Pan(pan) => channel.strip_mut().set_pan(pan),

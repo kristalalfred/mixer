@@ -45,6 +45,15 @@ impl Ramp {
         self.current
     }
 
+    pub fn apply(&mut self, interleaved: &mut [f32], channels: usize) {
+        for frame in interleaved.chunks_exact_mut(channels) {
+            let gain = self.advance();
+            for sample in frame {
+                *sample *= gain;
+            }
+        }
+    }
+
     pub fn current(&self) -> f32 {
         self.current
     }
@@ -83,6 +92,15 @@ mod tests {
         ramp.advance();
         ramp.set(0.0);
         assert_eq!(ramp.advance(), 0.375);
+    }
+
+    #[test]
+    fn apply_advances_once_per_frame_across_its_channels() {
+        let mut ramp = Ramp::new(1.0, 4);
+        ramp.set(0.0);
+        let mut stereo = [1.0, 2.0, 1.0, 2.0, 1.0, 2.0];
+        ramp.apply(&mut stereo, 2);
+        assert_eq!(stereo, [0.75, 1.5, 0.5, 1.0, 0.25, 0.5]);
     }
 
     #[test]

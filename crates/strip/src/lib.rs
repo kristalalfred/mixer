@@ -24,7 +24,6 @@ impl Layout {
 
 pub struct Strip {
     layout: Layout,
-    trim: Ramp,
     on: Ramp,
     pan_left: Ramp,
     pan_right: Ramp,
@@ -40,7 +39,6 @@ impl Strip {
         on.set(1.0);
         Self {
             layout,
-            trim: Ramp::new(1.0, ramp_samples),
             on,
             pan_left: Ramp::new(left, ramp_samples),
             pan_right: Ramp::new(right, ramp_samples),
@@ -52,10 +50,6 @@ impl Strip {
 
     pub fn layout(&self) -> Layout {
         self.layout
-    }
-
-    pub fn set_trim(&mut self, gain: f32) {
-        self.trim.set(gain);
     }
 
     pub fn set_fader(&mut self, gain: f32) {
@@ -94,13 +88,9 @@ impl Strip {
 
         let mut peak = [0.0f32; 2];
         for frame in 0..frames {
-            let trim = self.trim.advance();
             let (left, right) = match self.layout {
-                Layout::Mono => {
-                    let sample = input[frame] * trim;
-                    (sample, sample)
-                }
-                Layout::Stereo => (input[2 * frame] * trim, input[2 * frame + 1] * trim),
+                Layout::Mono => (input[frame], input[frame]),
+                Layout::Stereo => (input[2 * frame], input[2 * frame + 1]),
             };
             // Claude: metered before mute so an operator can see a source before opening it.
             peak[0] = peak[0].max(left.abs());
