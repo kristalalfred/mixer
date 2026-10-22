@@ -17,11 +17,12 @@ impl<T> Companions<T> {
         self.held.push((id, companion));
     }
 
-    pub fn get_mut(&mut self, id: InsertId) -> Option<&mut T> {
-        self.held
-            .iter_mut()
-            .find(|(held, _)| *held == id)
-            .map(|(_, companion)| companion)
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (InsertId, &T)> {
+        self.held.iter().map(|(id, companion)| (*id, companion))
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (InsertId, &mut T)> {
@@ -238,7 +239,7 @@ mod tests {
         while rig.control.set_fader(channel, -6.0).is_ok() {}
         assert!(rig.control.remove_insert(rig.id).is_err());
         rig.companions.reclaim(&mut rig.control);
-        assert!(rig.companions.get_mut(rig.id).is_some());
+        assert_eq!(rig.companions.len(), 1);
         assert!(events(&rig.log).is_empty());
 
         let holder = thread::spawn(move || {

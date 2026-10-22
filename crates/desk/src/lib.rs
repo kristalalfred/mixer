@@ -1,9 +1,9 @@
 mod companions;
 
 use companions::Companions;
-use mixer_clap::Plugin;
+use mixer_clap::{ClapError, Plugin};
 use mixer_engine::{
-    BusId, ChannelId, ChannelSpec, Control, ControlError, EngineConfig, InsertId, Loudness, Reader,
+    BusId, ChannelId, ChannelSpec, Control, ControlError, EngineConfig, Loudness, Reader,
     RetimeStatus, Writer,
 };
 use mixer_script::{EngineSettings, Expectation, Metric, Side, Tap};
@@ -94,19 +94,47 @@ struct OutputEntry {
     settings: BusSettings,
 }
 
-struct InsertEntry {
+struct Held {
+    plugin: Plugin,
+    placement: Option<Placement>,
+}
+
+struct Placement {
     name: String,
     channel: String,
-    id: InsertId,
     failure_told: bool,
+}
+
+impl Held {
+    fn is_named(&self, name: &str) -> bool {
+        self.placement
+            .as_ref()
+            .is_some_and(|placement| placement.name == name)
+    }
+}
+
+enum Refusal {
+    Control(ControlError),
+    Plugin(ClapError),
+}
+
+impl From<ControlError> for Refusal {
+    fn from(error: ControlError) -> Self {
+        Refusal::Control(error)
+    }
+}
+
+impl From<ClapError> for Refusal {
+    fn from(error: ClapError) -> Self {
+        Refusal::Plugin(error)
+    }
 }
 
 pub struct Desk {
     control: Control,
     channels: Vec<ChannelEntry>,
     outputs: Vec<OutputEntry>,
-    inserts: Vec<InsertEntry>,
-    plugins: Companions<Plugin>,
+    plugins: Companions<Held>,
 }
 
 impl Desk {
@@ -119,7 +147,6 @@ impl Desk {
                 output: Output::Program,
                 settings: BusSettings::default(),
             }],
-            inserts: Vec::new(),
             plugins: Companions::new(),
         }
     }
@@ -148,7 +175,11 @@ impl Desk {
     }
 
     pub fn has_insert(&self, name: &str) -> bool {
-        self.inserts.iter().any(|entry| entry.name == name)
+        self.plugins.iter().any(|(_, held)| held.is_named(name))
+    }
+
+    pub fn loaded_plugins(&self) -> usize {
+        self.plugins.len()
     }
 
     pub fn channel_names(&self) -> Vec<String> {
@@ -206,55 +237,63 @@ impl Desk {
     pub fn add_insert(&mut self, channel: &str, name: &str, plugin: &str) -> Result<()> {
         self.claim(name)?;
         let channel_id = self.channel(channel)?.id;
-        let mut plugin = Plugin::open(plugin).map_err(|cause| DeskError(cause.to_string()))?;
-        let id = self.control.add_insert(channel_id, |spec| {
-            plugin
-                .activate(spec)
-                .map_err(|cause| DeskError(cause.to_string()))
-        })?;
-        self.plugins.hold(id, plugin);
-        self.inserts.push(InsertEntry {
-            name: name.to_string(),
-            channel: channel.to_string(),
+        let mut opened = None;
+        let id = self
+            .control
+            .add_insert(channel_id, |spec| -> std::result::Result<_, Refusal> {
+                let mut plugin = Plugin::open(plugin)?;
+                let processor = plugin.activate(spec)?;
+                opened = Some(plugin);
+                Ok(processor)
+            })
+            .map_err(|refusal| match refusal {
+                Refusal::Control(ControlError::NoFreeInsertSlot(_)) => {
+                    DeskError(format!("{channel} has no room for another insert"))
+                }
+                Refusal::Control(error) => error.into(),
+                Refusal::Plugin(error) => DeskError(error.to_string()),
+            })?;
+        let plugin = opened.expect("the insert was built from the opened plugin");
+        self.plugins.hold(
             id,
-            failure_told: false,
-        });
+            Held {
+                plugin,
+                placement: Some(Placement {
+                    name: name.to_string(),
+                    channel: channel.to_string(),
+                    failure_told: false,
+                }),
+            },
+        );
         Ok(())
     }
 
     pub fn set_param(&mut self, insert: &str, param: &str, value: &str) -> Result<()> {
-        let id = self
-            .inserts
-            .iter()
-            .find(|entry| entry.name == insert)
-            .ok_or_else(|| DeskError(format!("no insert named {insert}")))?
-            .id;
-        self.plugins
-            .get_mut(id)
-            .ok_or_else(|| DeskError(format!("{insert} stopped with its engine")))?
+        let (_, held) = self
+            .plugins
+            .iter_mut()
+            .find(|(_, held)| held.is_named(insert))
+            .ok_or_else(|| DeskError(format!("no insert named {insert}")))?;
+        held.plugin
             .set(param, value)
             .map_err(|cause| DeskError(cause.to_string()))
     }
 
     pub fn maintain(&mut self) -> Vec<String> {
         self.plugins.reclaim(&mut self.control);
-        for (_, plugin) in self.plugins.iter_mut() {
-            plugin.poll();
-        }
         let mut notices = Vec::new();
-        for entry in &mut self.inserts {
-            let Some(plugin) = self.plugins.get_mut(entry.id) else {
-                continue;
-            };
-            if let Some(failure) = plugin.failure()
-                && !entry.failure_told
+        for (_, held) in self.plugins.iter_mut() {
+            held.plugin.poll();
+            if let Some(placement) = &mut held.placement
+                && !placement.failure_told
+                && let Some(failure) = held.plugin.failure()
             {
-                entry.failure_told = true;
+                placement.failure_told = true;
                 notices.push(format!(
                     "{} on {} is silent: {} {failure}",
-                    entry.name,
-                    entry.channel,
-                    plugin.name()
+                    placement.name,
+                    placement.channel,
+                    held.plugin.name()
                 ));
             }
         }
@@ -262,15 +301,27 @@ impl Desk {
     }
 
     pub fn remove(&mut self, name: &str) -> Result<Vec<String>> {
-        if let Some(index) = self.inserts.iter().position(|entry| entry.name == name) {
-            self.control.remove_insert(self.inserts[index].id)?;
-            self.inserts.remove(index);
+        if let Some((id, held)) = self
+            .plugins
+            .iter_mut()
+            .find(|(_, held)| held.is_named(name))
+        {
+            self.control.remove_insert(id)?;
+            held.placement = None;
             return Ok(Vec::new());
         }
         if let Some(index) = self.channels.iter().position(|entry| entry.name == name) {
             self.control.remove_channel(self.channels[index].id)?;
             self.channels.remove(index);
-            self.inserts.retain(|entry| entry.channel != name);
+            for (_, held) in self.plugins.iter_mut() {
+                if held
+                    .placement
+                    .as_ref()
+                    .is_some_and(|placement| placement.channel == name)
+                {
+                    held.placement = None;
+                }
+            }
             let returns: Vec<String> = self
                 .outputs
                 .iter()
@@ -425,13 +476,14 @@ impl Desk {
     pub fn insert_line(&mut self, channel: &str) -> Result<Option<String>> {
         let id = self.channel(channel)?.id;
         let mut inserts = Vec::new();
-        for entry in self.inserts.iter().filter(|entry| entry.channel == channel) {
-            let Some(plugin) = self.plugins.get_mut(entry.id) else {
+        for (_, held) in self.plugins.iter() {
+            let Some(placement) = held.placement.as_ref().filter(|p| p.channel == channel) else {
                 continue;
             };
+            let plugin = &held.plugin;
             inserts.push(match plugin.failure() {
-                None => format!("{} ({})", entry.name, plugin.name()),
-                Some(failure) => format!("{} ({}, {failure})", entry.name, plugin.name()),
+                None => format!("{} ({})", placement.name, plugin.name()),
+                Some(failure) => format!("{} ({}, {failure})", placement.name, plugin.name()),
             });
         }
         if inserts.is_empty() {
@@ -499,17 +551,19 @@ impl Desk {
 // processor is still out after that stays loaded, since dropping it would leak it.
 impl Drop for Desk {
     fn drop(&mut self) {
-        for entry in std::mem::take(&mut self.inserts) {
-            let _ = self.control.remove_insert(entry.id);
+        for (id, held) in self.plugins.iter_mut() {
+            if held.placement.take().is_some() {
+                let _ = self.control.remove_insert(id);
+            }
         }
         self.plugins
-            .settle(&mut self.control, RELEASE_PATIENCE, |plugin| {
+            .settle(&mut self.control, RELEASE_PATIENCE, |held| {
                 let _ = writeln!(
                     std::io::stderr(),
                     "warning: {} is still processing in an engine that was not stopped, so it stays loaded",
-                    plugin.name()
+                    held.plugin.name()
                 );
-                std::mem::forget(plugin);
+                std::mem::forget(held);
             });
     }
 }
