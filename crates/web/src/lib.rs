@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 pub const QUANTUM: usize = 128;
-const CHANNEL_LATENCY: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
@@ -144,9 +143,7 @@ impl Worklet {
                     .iter()
                     .position(|input| input.channel.is_none())
                     .ok_or(WorkletError::NoFreeInput)?;
-                let mut spec = ChannelSpec::new(layout, self.rate);
-                spec.latency = CHANNEL_LATENCY;
-                let writer = self.desk.add_channel(&name, spec)?;
+                let writer = self.desk.add_channel(&name, ChannelSpec::direct(layout))?;
                 self.inputs[index].channel = Some((name, layout, writer));
                 Reply::Input(index)
             }

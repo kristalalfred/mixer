@@ -277,8 +277,11 @@ impl Live {
             }
             Signal::Tone { .. } | Signal::Wav(_) | Signal::Silence => {
                 let (signal, rate) = mixer_signal::from_decl(decl, self.rate)?;
-                let mut spec = ChannelSpec::new(decl.layout, rate);
-                spec.latency = decl.latency.unwrap_or(GENERATOR_LATENCY);
+                let spec = ChannelSpec::retimed(
+                    decl.layout,
+                    rate,
+                    decl.latency.unwrap_or(GENERATOR_LATENCY),
+                );
                 let writer = self.desk.add_channel(&decl.name, spec)?;
                 let now = clock::now().as_secs_f64();
                 let feed = Feed::new(writer, signal, decl.drift_ppm, decl.packet, now);
@@ -294,8 +297,7 @@ impl Live {
 
     fn listen(&mut self, decl: &ChannelDecl, device: &cpal::Device) -> Result<Listening> {
         let (rate, device_channels) = stream::input_config(device)?;
-        let mut spec = ChannelSpec::new(decl.layout, rate);
-        spec.latency = decl.latency.unwrap_or(DEVICE_LATENCY);
+        let spec = ChannelSpec::retimed(decl.layout, rate, decl.latency.unwrap_or(DEVICE_LATENCY));
         let writer = self.desk.add_channel(&decl.name, spec)?;
         match stream::listen(device, writer, device_channels) {
             Ok(listening) => Ok(listening),

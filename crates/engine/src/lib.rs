@@ -4,12 +4,13 @@ mod channel;
 mod control;
 mod engine;
 mod ids;
+mod input;
 mod insert;
 mod message;
 mod meters;
 
 pub use channel::Tap;
-pub use control::{ChannelSpec, Control, ControlError};
+pub use control::{ChannelSpec, Control, ControlError, Feed, INPUT_LATENCY};
 pub use engine::Engine;
 pub use ids::{BusId, ChannelId, InsertId};
 pub use insert::{Insert, InsertSpec};

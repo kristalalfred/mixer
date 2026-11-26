@@ -1,6 +1,7 @@
 use crate::bus::{Bus, BusKind};
 use crate::channel::{Channel, Tap};
 use crate::ids::{BusId, ChannelId, InsertId};
+use crate::input::{Direct, Input};
 use crate::message::{BusChange, ChannelChange, Command, Retired};
 use crate::meters::{BusMeter, ChannelMeter, MeterFrame, ProgramMeter};
 use crate::{EngineConfig, Insert, InsertSpec, Layout, MAX_INSERTS};
@@ -11,19 +12,39 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
+pub const INPUT_LATENCY: Duration = Duration::from_millis(20);
+
 #[derive(Clone, Debug)]
 pub struct ChannelSpec {
     pub layout: Layout,
-    pub source_rate: u32,
-    pub latency: Duration,
+    pub feed: Feed,
+}
+
+#[derive(Clone, Debug)]
+pub enum Feed {
+    Retimed { source_rate: u32, latency: Duration },
+    Direct,
 }
 
 impl ChannelSpec {
     pub fn new(layout: Layout, source_rate: u32) -> Self {
+        Self::retimed(layout, source_rate, INPUT_LATENCY)
+    }
+
+    pub fn retimed(layout: Layout, source_rate: u32, latency: Duration) -> Self {
         Self {
             layout,
-            source_rate,
-            latency: Duration::from_millis(20),
+            feed: Feed::Retimed {
+                source_rate,
+                latency,
+            },
+        }
+    }
+
+    pub fn direct(layout: Layout) -> Self {
+        Self {
+            layout,
+            feed: Feed::Direct,
         }
     }
 }
@@ -129,15 +150,34 @@ impl Control {
     pub fn add_channel(&mut self, spec: ChannelSpec) -> Result<(ChannelId, Writer), ControlError> {
         self.reclaim();
         let slot = free_slot(&self.channel_slots)?;
-        let retime = RetimeSpec {
-            read_rate: self.config.sample_rate,
-            block_size: self.config.block_size,
-            latency: spec.latency,
+        let channels = spec.layout.channels();
+        let (writer, input) = match spec.feed {
+            Feed::Retimed {
+                source_rate,
+                latency,
+            } => {
+                let retime = RetimeSpec {
+                    read_rate: self.config.sample_rate,
+                    block_size: self.config.block_size,
+                    latency,
+                };
+                let (writer, retimer) = mixer_bridge::bridge(channels, source_rate, &retime)
+                    .map_err(ControlError::Bridge)?;
+                (writer, Input::Retimed(Box::new(retimer)))
+            }
+            Feed::Direct => {
+                let (writer, reader) = mixer_bridge::ring(
+                    channels,
+                    self.config.sample_rate,
+                    self.config.output_capacity_frames(),
+                );
+                (
+                    writer,
+                    Input::Direct(Direct::new(reader, self.config.block_size)),
+                )
+            }
         };
-        let (writer, stage) =
-            mixer_bridge::bridge(spec.layout.channels(), spec.source_rate, &retime)
-                .map_err(ControlError::Bridge)?;
-        let channel = Box::new(Channel::new(stage, spec.layout, &self.config));
+        let channel = Box::new(Channel::new(input, spec.layout, &self.config));
         self.send(Command::AddChannel { slot, channel })?;
 
         self.channel_slots[slot] = Slot::Used;

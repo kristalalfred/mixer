@@ -1,6 +1,6 @@
 use crate::EngineConfig;
 use crate::chain::InsertChain;
-use mixer_bridge::Retimer;
+use crate::input::Input;
 use mixer_dsp::Ramp;
 use mixer_meter::PeakMeter;
 use mixer_strip::{Layout, Strip};
@@ -34,7 +34,7 @@ impl Send {
 }
 
 pub(crate) struct Channel {
-    input: Retimer,
+    input: Input,
     trim: Ramp,
     inserts: InsertChain,
     strip: Strip,
@@ -50,7 +50,7 @@ pub(crate) struct Channel {
 }
 
 impl Channel {
-    pub fn new(input: Retimer, layout: Layout, config: &EngineConfig) -> Self {
+    pub fn new(input: Input, layout: Layout, config: &EngineConfig) -> Self {
         let ramp_samples = config.ramp_samples();
         let stereo_block = config.block_size * 2;
         Self {
@@ -113,7 +113,7 @@ impl Channel {
         self.peak.value()
     }
 
-    pub fn input(&self) -> &Retimer {
+    pub fn input(&self) -> &Input {
         &self.input
     }
 

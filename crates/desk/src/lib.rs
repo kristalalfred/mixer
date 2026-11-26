@@ -11,8 +11,8 @@ use std::io::Write;
 use std::time::Duration;
 
 pub use mixer_engine::{
-    ChannelSpec, ControlError, Engine, EngineConfig, Insert, InsertSpec, Layout, Loudness, Reader,
-    RetimeStatus, Tap, Writer,
+    ChannelSpec, ControlError, Engine, EngineConfig, Feed, INPUT_LATENCY, Insert, InsertSpec,
+    Layout, Loudness, Reader, RetimeStatus, Tap, Writer,
 };
 
 pub use state::{Change, ChannelState, OutputKind, OutputState, SendState, Snapshot};

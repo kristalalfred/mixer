@@ -207,10 +207,8 @@ impl Mixer {
             ));
         }
         let (signal, source_rate) = mixer_signal::from_decl(decl, self.rate)?;
-        let mut spec = ChannelSpec::new(decl.layout, source_rate);
-        if let Some(latency) = decl.latency {
-            spec.latency = latency;
-        }
+        let latency = decl.latency.unwrap_or(mixer_engine::INPUT_LATENCY);
+        let spec = ChannelSpec::retimed(decl.layout, source_rate, latency);
         let writer = self.desk.add_channel(&decl.name, spec)?;
         let now = self.seconds(self.now_frames);
         let feed = Feed::new(writer, signal, decl.drift_ppm, decl.packet, now);
