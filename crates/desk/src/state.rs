@@ -23,11 +23,18 @@ pub struct ChannelState {
     pub input: RetimeStatus,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SendState {
     pub aux: String,
+    #[serde(deserialize_with = "level")]
     pub db: f32,
     pub tap: Tap,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParamState {
+    pub param: String,
+    pub value: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -41,7 +48,7 @@ pub struct OutputState {
     pub dropped_frames: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum OutputKind {
     Program,
@@ -89,7 +96,9 @@ pub enum Change {
     },
 }
 
-fn level<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<f32, D::Error> {
+pub(crate) fn level<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<f32, D::Error> {
     Ok(Option::<f32>::deserialize(deserializer)?.unwrap_or(f32::NEG_INFINITY))
 }
 
@@ -149,13 +158,7 @@ impl<C: ?Sized + InsertControl> Desk<C> {
                 .expect("the output is on the desk");
             let entry = &self.outputs[index];
             outputs.push(OutputState {
-                kind: match &entry.output {
-                    Output::Program => OutputKind::Program,
-                    Output::Aux(_) => OutputKind::Aux,
-                    Output::MixMinus { channel, .. } => OutputKind::MixMinus {
-                        channel: channel.clone(),
-                    },
-                },
+                kind: entry.output.kind(),
                 name,
                 settings: entry.settings,
                 peak_dbfs,
@@ -166,6 +169,18 @@ impl<C: ?Sized + InsertControl> Desk<C> {
             channels,
             outputs,
             loudness: self.loudness(),
+        }
+    }
+}
+
+impl Output {
+    pub(crate) fn kind(&self) -> OutputKind {
+        match self {
+            Output::Program => OutputKind::Program,
+            Output::Aux(_) => OutputKind::Aux,
+            Output::MixMinus { channel, .. } => OutputKind::MixMinus {
+                channel: channel.clone(),
+            },
         }
     }
 }

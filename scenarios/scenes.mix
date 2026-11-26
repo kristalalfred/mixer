@@ -1,0 +1,29 @@
+# A saved scene brings back every level, mute, pan and send.
+channel host stereo tone 220 -12
+channel guest stereo tone 330 -12
+aux monitor
+send host monitor -6 pre
+fader guest -10
+save out/scenes/show.json
+
+echo Change everything, then recall the show.
+fader guest 0
+mute host on
+send host monitor 0 post
+send guest monitor 0 post
+fader monitor -20
+recall out/scenes/show.json
+run 100ms
+run 1s
+expect program tone 220 ~ -12 within 0.1
+expect program tone 330 ~ -22 within 0.1
+expect monitor tone 220 ~ -18 within 0.1
+expect monitor tone 330 < -100
+
+echo Recalling onto a desk without the monitor skips it and restores the rest.
+remove monitor
+fader host -30
+recall out/scenes/show.json
+run 100ms
+run 1s
+expect program tone 220 ~ -12 within 0.1

@@ -130,6 +130,8 @@ fn parse_words(words: &[&str]) -> Result<Command> {
             output: output.to_string(),
             path: PathBuf::from(path),
         },
+        ["save", path] => Command::Save(PathBuf::from(path)),
+        ["recall", path] => Command::Recall(PathBuf::from(path)),
         ["meter"] => Command::Meter(None),
         ["meter", name] => Command::Meter(Some(name.to_string())),
         ["expect", target, rest @ ..] => Command::Expect(expectation(target, rest)?),
@@ -335,6 +337,18 @@ mod tests {
         assert_eq!(
             parse("run 2s # then check"),
             Command::Run(Duration::from_secs(2))
+        );
+    }
+
+    #[test]
+    fn reads_scene_files() {
+        assert_eq!(
+            parse("save \"shows/late night.json\""),
+            Command::Save(PathBuf::from("shows/late night.json"))
+        );
+        assert_eq!(
+            parse("recall show.json"),
+            Command::Recall(PathBuf::from("show.json"))
         );
     }
 

@@ -127,3 +127,21 @@ test("snapshots arrive while it plays and refusals reject", async () => {
   assert.deepEqual(result.program, [-Infinity, -Infinity]);
   assert.equal(result.refusal, "no output named ghost");
 });
+
+test("a saved scene comes back, closed faders included, and names what is missing", async () => {
+  const result = await render(`
+    await mixer.addChannel("tone");
+    await mixer.addAux("monitor");
+    await mixer.fader("tone", -Infinity);
+    await mixer.send("tone", "monitor", -6, "pre");
+    const saved = JSON.stringify(await mixer.scene());
+    await mixer.fader("tone", 0);
+    await mixer.send("tone", "monitor", 0, "post");
+    await mixer.remove("monitor");
+    const skipped = await mixer.recall(JSON.parse(saved));
+    const scene = await mixer.scene();
+    return { skipped, settings: scene.channels[0].settings };
+  `);
+  assert.deepEqual(result.skipped, ["no output named monitor"]);
+  assert.equal(result.settings.faderDb, -Infinity);
+});

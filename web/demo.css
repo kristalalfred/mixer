@@ -47,6 +47,12 @@ button:hover { border-color: var(--dim); }
 
 .notice { color: var(--hot); }
 
+.scenes { display: flex; gap: 8px; margin-left: auto; }
+
+button:disabled { opacity: 0.4; cursor: default; }
+
+button:disabled:hover { border-color: var(--line); }
+
 main {
   flex: 1;
   display: flex;

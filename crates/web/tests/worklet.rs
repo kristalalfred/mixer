@@ -155,3 +155,23 @@ fn a_snapshot_describes_the_desk() {
     assert_eq!(snapshot["channels"][0]["settings"]["muted"], true);
     assert_eq!(snapshot["outputs"][0]["kind"], "program");
 }
+
+#[test]
+fn a_scene_travels_out_and_back_in_as_json() {
+    let mut rig = Rig::new();
+    rig.ok(json!({"op": "addChannel", "name": "tone", "layout": "mono"}));
+    rig.ok(json!({"op": "addAux", "name": "monitor"}));
+    rig.ok(json!({"op": "fader", "target": "tone", "db": null}));
+    rig.ok(json!({"op": "send", "channel": "tone", "aux": "monitor", "db": -6, "tap": "pre"}));
+    let scene = rig.ok(json!({"op": "scene"}))["scene"].clone();
+
+    rig.ok(json!({"op": "fader", "target": "tone", "db": 0}));
+    rig.ok(json!({"op": "remove", "name": "monitor"}));
+    let skipped = rig.ok(json!({"op": "recall", "scene": scene}));
+    assert_eq!(skipped, json!({"skipped": ["no output named monitor"]}));
+    let restored = rig.ok(json!({"op": "scene"}));
+    assert_eq!(
+        restored["scene"]["channels"][0]["settings"]["faderDb"],
+        Value::Null
+    );
+}

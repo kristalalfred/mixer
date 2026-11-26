@@ -213,3 +213,73 @@ fn snapshots_and_pad_properties_follow_changes() {
     assert_eq!(snapshot["channels"][0]["settings"]["faderDb"], -6.0);
     assert_eq!(snapshot["outputs"][0]["kind"], "program");
 }
+
+#[test]
+fn a_scene_on_the_launch_line_waits_for_its_pads_and_pad_properties_win() {
+    let scene = serde_json::json!({
+        "channels": [
+            {"name": "sink_0", "settings": {"faderDb": null},
+             "sends": [{"aux": "aux_0", "db": 0, "tap": "pre"}]},
+            {"name": "sink_1", "settings": {"faderDb": 0}}
+        ],
+        "outputs": [{"name": "aux_0", "kind": "aux", "settings": {"faderDb": 0}}]
+    })
+    .to_string()
+    .replace('"', "\\\"");
+    let run = run(
+        &format!(
+            "mixerdesk name=m scene=\"{scene}\" sink_1::fader=-6.0206 ! queue \
+             ! audio/x-raw,rate=48000 ! appsink name=program sync=false {} {} {}",
+            sink("aux_0", "monitor"),
+            tone(440, 0.5, "sink_0"),
+            tone(660, 0.5, "sink_1")
+        ),
+        &["program", "monitor"],
+        |_| {},
+    );
+    assert!(near(run.peak("monitor"), STRIP), "{}", run.peak("monitor"));
+    assert!(
+        near(run.peak("program"), STRIP / 2.0),
+        "{}",
+        run.peak("program")
+    );
+}
+
+#[test]
+fn the_scene_reads_back_and_outlives_a_restart() {
+    let run = run(
+        &format!(
+            "mixerdesk name=m ! queue ! audio/x-raw,rate=48000 ! appsink name=program sync=false {} {}",
+            sink("aux_0", "monitor"),
+            tone(440, 0.5, "sink_0")
+        ),
+        &["program", "monitor"],
+        |mixer| {
+            let refusal = mixer.emit_by_name::<String>(
+                "change",
+                &[&r#"{"op": "send", "channel": "sink_0", "aux": "aux_0", "db": -3, "tap": "post"}"#],
+            );
+            assert_eq!(refusal, "");
+        },
+    );
+    let mixer = run.mixer();
+    let refusal = mixer.emit_by_name::<String>(
+        "change",
+        &[&r#"{"op": "mute", "target": "aux_0", "muted": true}"#],
+    );
+    assert_eq!(refusal, "");
+    let read = |mixer: &gst::Element| -> Value {
+        serde_json::from_str(&mixer.property::<String>("scene")).unwrap()
+    };
+    let playing = read(&mixer);
+    run.pipeline.set_state(gst::State::Null).unwrap();
+    let stopped = read(&mixer);
+    assert_eq!(playing, stopped);
+    assert_eq!(
+        stopped["channels"][0]["sends"],
+        serde_json::json!([{"aux": "aux_0", "db": -3.0, "tap": "post"}])
+    );
+    assert_eq!(stopped["outputs"][1]["settings"]["muted"], true);
+    let aux = mixer.static_pad("aux_0").unwrap();
+    assert!(aux.property::<bool>("mute"));
+}

@@ -117,6 +117,8 @@ impl Session {
                 let replaced = self.mixer()?.capture(output)?.record(path.clone());
                 self.finished.extend(replaced);
             }
+            Command::Save(path) => report::save(&self.mixer()?.desk, path)?,
+            Command::Recall(path) => return report::recall(&mut self.mixer()?.desk, path),
             Command::Meter(name) => {
                 return self
                     .mixer()?

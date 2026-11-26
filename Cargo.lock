@@ -1665,6 +1665,7 @@ name = "mixer-script"
 version = "0.1.0"
 dependencies = [
  "mixer-desk",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,6 +1,7 @@
 mod companions;
 #[cfg(feature = "clap")]
 mod plugin;
+mod scene;
 mod state;
 
 use companions::Companions;
@@ -15,7 +16,8 @@ pub use mixer_engine::{
     Layout, Loudness, Reader, RetimeStatus, Tap, Writer,
 };
 
-pub use state::{Change, ChannelState, OutputKind, OutputState, SendState, Snapshot};
+pub use scene::{ChannelScene, InsertScene, OutputScene, Scene};
+pub use state::{Change, ChannelState, OutputKind, OutputState, ParamState, SendState, Snapshot};
 
 pub type SendDesk = Desk<dyn InsertControl + Send>;
 
@@ -103,13 +105,16 @@ pub type Result<T> = std::result::Result<T, DeskError>;
 pub struct InsertView {
     pub name: String,
     pub label: String,
+    pub params: Vec<ParamState>,
     pub failure: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ChannelSettings {
+    #[serde(deserialize_with = "state::level")]
     pub trim_db: f32,
+    #[serde(deserialize_with = "state::level")]
     pub fader_db: f32,
     pub muted: bool,
     pub pan: f32,
@@ -128,9 +133,10 @@ impl Default for ChannelSettings {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct BusSettings {
+    #[serde(deserialize_with = "state::level")]
     pub fader_db: f32,
     pub muted: bool,
 }
@@ -162,6 +168,7 @@ struct Held<C: ?Sized> {
 struct Placement {
     name: String,
     channel: String,
+    params: Vec<ParamState>,
     failure_told: bool,
 }
 
@@ -334,6 +341,7 @@ impl<C: ?Sized + InsertControl> Desk<C> {
                 placement: Some(Placement {
                     name: name.to_string(),
                     channel: channel.to_string(),
+                    params: Vec::new(),
                     failure_told: false,
                 }),
             },
@@ -347,7 +355,21 @@ impl<C: ?Sized + InsertControl> Desk<C> {
             .iter_mut()
             .find(|(_, held)| held.is_named(insert))
             .ok_or_else(|| DeskError::NoInsert(insert.to_string()))?;
-        held.control.set(param, value).map_err(DeskError::Insert)
+        held.control.set(param, value).map_err(DeskError::Insert)?;
+        let params = &mut held
+            .placement
+            .as_mut()
+            .expect("a named insert is placed")
+            .params;
+        let state = ParamState {
+            param: param.to_string(),
+            value: value.to_string(),
+        };
+        match params.iter_mut().find(|held| held.param == param) {
+            Some(existing) => *existing = state,
+            None => params.push(state),
+        }
+        Ok(())
     }
 
     pub fn maintain(&mut self) -> Vec<String> {
@@ -526,6 +548,7 @@ impl<C: ?Sized + InsertControl> Desk<C> {
                 Some(InsertView {
                     name: placement.name.clone(),
                     label: held.control.label().to_string(),
+                    params: placement.params.clone(),
                     failure: held.control.failure(),
                 })
             })

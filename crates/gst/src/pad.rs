@@ -19,11 +19,19 @@ impl MixerDeskPad {
     pub(crate) fn settings(&self) -> ChannelSettings {
         *self.imp().settings.lock().unwrap()
     }
+
+    pub(crate) fn keep(&self, settings: ChannelSettings) {
+        *self.imp().settings.lock().unwrap() = settings;
+    }
 }
 
 impl MixerDeskSrcPad {
     pub(crate) fn settings(&self) -> BusSettings {
         *self.imp().settings.lock().unwrap()
+    }
+
+    pub(crate) fn keep(&self, settings: BusSettings) {
+        *self.imp().settings.lock().unwrap() = settings;
     }
 }
 
@@ -100,16 +108,18 @@ mod imp {
         }
 
         fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
-            let mut settings = self.settings.lock().unwrap();
-            match pspec.name() {
-                "trim" => settings.trim_db = value.get::<f64>().unwrap() as f32,
-                "fader" => settings.fader_db = value.get::<f64>().unwrap() as f32,
-                "mute" => settings.muted = value.get().unwrap(),
-                "pan" => settings.pan = value.get::<f64>().unwrap() as f32,
-                "program" => settings.program = value.get().unwrap(),
-                _ => unreachable!("only the declared properties are set"),
-            }
-            let settings = *settings;
+            let settings = {
+                let mut settings = self.settings.lock().unwrap();
+                match pspec.name() {
+                    "trim" => settings.trim_db = value.get::<f64>().unwrap() as f32,
+                    "fader" => settings.fader_db = value.get::<f64>().unwrap() as f32,
+                    "mute" => settings.muted = value.get().unwrap(),
+                    "pan" => settings.pan = value.get::<f64>().unwrap() as f32,
+                    "program" => settings.program = value.get().unwrap(),
+                    _ => unreachable!("only the declared properties are set"),
+                }
+                *settings
+            };
             if let Some(desk) = desk(&*self.obj()) {
                 desk.apply_channel(&self.obj().name(), settings);
             }
@@ -160,13 +170,15 @@ mod imp {
         }
 
         fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
-            let mut settings = self.settings.lock().unwrap();
-            match pspec.name() {
-                "fader" => settings.fader_db = value.get::<f64>().unwrap() as f32,
-                "mute" => settings.muted = value.get().unwrap(),
-                _ => unreachable!("only the declared properties are set"),
-            }
-            let settings = *settings;
+            let settings = {
+                let mut settings = self.settings.lock().unwrap();
+                match pspec.name() {
+                    "fader" => settings.fader_db = value.get::<f64>().unwrap() as f32,
+                    "mute" => settings.muted = value.get().unwrap(),
+                    _ => unreachable!("only the declared properties are set"),
+                }
+                *settings
+            };
             if let Some(desk) = desk(&*self.obj()) {
                 desk.apply_output(&self.obj().name(), settings);
             }

@@ -60,6 +60,8 @@ pub enum Command {
         output: String,
         path: PathBuf,
     },
+    Save(PathBuf),
+    Recall(PathBuf),
     Meter(Option<String>),
     Expect(Expectation),
     Echo(String),

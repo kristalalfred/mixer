@@ -1,6 +1,7 @@
 use crate::{EngineSettings, Expectation, Metric, Side};
-use mixer_desk::{Desk, DeskError, EngineConfig, PROGRAM, RetimeStatus};
+use mixer_desk::{Desk, DeskError, EngineConfig, PROGRAM, RetimeStatus, Scene};
 use std::fmt;
+use std::path::Path;
 
 #[derive(Debug, PartialEq)]
 pub enum Report {
@@ -41,6 +42,30 @@ pub type Result<T> = std::result::Result<T, ScriptError>;
 
 pub fn error<T>(message: impl Into<String>) -> Result<T> {
     Err(ScriptError(message.into()))
+}
+
+pub fn save(desk: &Desk, path: &Path) -> Result<()> {
+    let json = serde_json::to_string_pretty(&desk.scene()).expect("a scene always serializes");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot save {}: {error}", path.display()))?;
+    }
+    std::fs::write(path, json + "\n")
+        .map_err(|error| format!("cannot save {}: {error}", path.display()))?;
+    Ok(())
+}
+
+pub fn recall(desk: &mut Desk, path: &Path) -> Result<Option<Report>> {
+    let json = std::fs::read_to_string(path)
+        .map_err(|error| format!("cannot recall {}: {error}", path.display()))?;
+    let scene: Scene = serde_json::from_str(&json)
+        .map_err(|error| format!("cannot read the scene in {}: {error}", path.display()))?;
+    let skipped: Vec<String> = desk
+        .recall(&scene)
+        .iter()
+        .map(|problem| format!("skipped: {problem}"))
+        .collect();
+    Ok((!skipped.is_empty()).then(|| Report::Text(skipped.join("\n"))))
 }
 
 // Claude: covers what the engine meters by itself; the host measures the rest

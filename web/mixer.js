@@ -126,6 +126,16 @@ export class Mixer extends EventTarget {
     return this.#ask({ op: "param", insert, param, value: String(value) });
   }
 
+  async scene() {
+    const { scene } = await this.#ask({ op: "scene" });
+    return scene;
+  }
+
+  async recall(scene) {
+    const { skipped } = await this.#ask({ op: "recall", scene });
+    return skipped;
+  }
+
   async read() {
     const { snapshot } = await this.#ask({ op: "snapshot" });
     return snapshot;

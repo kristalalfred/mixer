@@ -1,7 +1,8 @@
 mod exports;
 
 use mixer_desk::{
-    Change, ChannelSpec, Desk, DeskError, Engine, EngineConfig, Layout, Reader, Snapshot, Writer,
+    Change, ChannelSpec, Desk, DeskError, Engine, EngineConfig, Layout, Reader, Scene, Snapshot,
+    Writer,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -26,6 +27,10 @@ pub enum Request {
         name: String,
     },
     Snapshot,
+    Scene,
+    Recall {
+        scene: Scene,
+    },
     #[serde(untagged)]
     Change(Change),
 }
@@ -37,6 +42,8 @@ pub enum Reply {
     Output(usize),
     Removed(Vec<String>),
     Snapshot(Snapshot),
+    Scene(Scene),
+    Skipped(Vec<String>),
     Done,
 }
 
@@ -182,6 +189,14 @@ impl Worklet {
                 Reply::Removed(removed)
             }
             Request::Snapshot => Reply::Snapshot(self.desk.snapshot()),
+            Request::Scene => Reply::Scene(self.desk.scene()),
+            Request::Recall { scene } => Reply::Skipped(
+                self.desk
+                    .recall(&scene)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            ),
             Request::Change(change) => {
                 self.desk.apply(&change)?;
                 Reply::Done

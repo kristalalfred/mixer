@@ -108,7 +108,14 @@ function strip(name, { removable }) {
     remove.remove();
     element.classList.add("main");
   }
-  const entry = { element, meter: element.querySelector(".meter") };
+  const show = (settings) => {
+    setFader(settings.faderDb);
+    mute.setAttribute("aria-pressed", String(settings.muted));
+    if (removable) {
+      pan.value = Math.round(settings.pan * 100);
+    }
+  };
+  const entry = { element, meter: element.querySelector(".meter"), show };
   strips.set(name, entry);
   return entry;
 }
@@ -231,6 +238,46 @@ function render() {
   });
 }
 
+const SCENE = "mixer-scene";
+const save = document.querySelector(".scenes .save");
+const recall = document.querySelector(".scenes .recall");
+
+function stored() {
+  try {
+    return localStorage.getItem(SCENE);
+  } catch {
+    return null;
+  }
+}
+
+save.addEventListener("click", async () => {
+  try {
+    const scene = JSON.stringify(await mixer.scene());
+    try {
+      localStorage.setItem(SCENE, scene);
+    } catch {}
+    recall.dataset.scene = scene;
+    recall.disabled = false;
+  } catch (error) {
+    tell(error);
+  }
+});
+
+recall.addEventListener("click", async () => {
+  try {
+    const skipped = await mixer.recall(JSON.parse(recall.dataset.scene));
+    const scene = await mixer.scene();
+    for (const item of [...scene.channels, ...scene.outputs]) {
+      strips.get(item.name)?.show(item.settings);
+    }
+    if (skipped.length > 0) {
+      tell(new Error(skipped.join("; ")));
+    }
+  } catch (error) {
+    tell(error);
+  }
+});
+
 document.querySelector(".start button").addEventListener("click", async () => {
   try {
     await context.resume();
@@ -245,5 +292,11 @@ document.querySelector(".start button").addEventListener("click", async () => {
   });
   mixer.addEventListener("notice", (event) => tell(new Error(event.detail)));
   showProgram();
+  save.disabled = false;
+  const previous = stored();
+  if (previous) {
+    recall.dataset.scene = previous;
+    recall.disabled = false;
+  }
   document.querySelector(".start").hidden = true;
 });

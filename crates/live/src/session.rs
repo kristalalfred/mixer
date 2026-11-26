@@ -157,6 +157,8 @@ impl LiveSession {
                 }
             }
             Command::Record { .. } => return error("recording only works in the simulator"),
+            Command::Save(path) => report::save(&self.live()?.desk, path)?,
+            Command::Recall(path) => return report::recall(&mut self.live()?.desk, path),
             Command::Meter(name) => {
                 return self
                     .live()?

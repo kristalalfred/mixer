@@ -61,7 +61,10 @@ mod imp {
     use super::*;
     use gst_audio::prelude::*;
     use gst_audio::subclass::prelude::*;
-    use mixer_desk::{Change, ChannelSpec, Engine, EngineConfig, Layout, PROGRAM, Reader, Writer};
+    use mixer_desk::{
+        Change, ChannelScene, ChannelSpec, DeskError, Engine, EngineConfig, Layout, OutputKind,
+        OutputScene, PROGRAM, Reader, Scene, Writer,
+    };
     use std::sync::{LazyLock, Mutex};
     use std::time::Duration;
 
@@ -86,7 +89,7 @@ mod imp {
         rate: Option<u32>,
         running: Option<Running>,
         outputs: Vec<Output>,
-        pending: Vec<Change>,
+        waiting: Scene,
         next_aux: u32,
     }
 
@@ -131,6 +134,17 @@ mod imp {
         MixMinus { channel: String },
     }
 
+    impl Kind {
+        fn scene(&self) -> OutputKind {
+            match self {
+                Kind::Aux => OutputKind::Aux,
+                Kind::MixMinus { channel } => OutputKind::MixMinus {
+                    channel: channel.clone(),
+                },
+            }
+        }
+    }
+
     impl MixerDesk {
         pub(super) fn with_desk<T>(&self, change: impl FnOnce(&mut Desk) -> T) -> Option<T> {
             let mut inner = self.inner.lock().unwrap();
@@ -143,13 +157,128 @@ mod imp {
                 Err(error) => return format!("cannot read the change: {error}"),
             };
             let mut inner = self.inner.lock().unwrap();
-            let Some(running) = &mut inner.running else {
-                inner.pending.push(change);
-                return String::new();
+            let applied = match &mut inner.running {
+                Some(running) => running.desk.apply(&change),
+                None => {
+                    let mut scene = self.scene(&inner);
+                    scene.apply(&change).map(|()| self.adopt(&mut inner, scene))
+                }
             };
-            match running.desk.apply(&change) {
+            match applied {
                 Ok(()) => String::new(),
                 Err(error) => error.to_string(),
+            }
+        }
+
+        // Claude: while the desk runs it holds the mix. Pads keep the settings of
+        // channels and outputs it has not started, and `waiting` keeps their sends
+        // and anything named before its pad was requested.
+        fn scene(&self, inner: &Inner) -> Scene {
+            let mut scene = match &inner.running {
+                Some(running) => running.desk.scene(),
+                None => Scene {
+                    channels: Vec::new(),
+                    outputs: vec![OutputScene {
+                        name: PROGRAM.to_string(),
+                        kind: OutputKind::Program,
+                        settings: *self.program.lock().unwrap(),
+                    }],
+                },
+            };
+            for pad in self.obj().sink_pads() {
+                let Some(pad) = pad.downcast_ref::<MixerDeskPad>() else {
+                    continue;
+                };
+                let name = pad.name();
+                if scene.channel(&name).is_none() {
+                    scene.channels.push(ChannelScene {
+                        settings: pad.settings(),
+                        sends: inner
+                            .waiting
+                            .channel(&name)
+                            .map(|waiting| waiting.sends.clone())
+                            .unwrap_or_default(),
+                        inserts: Vec::new(),
+                        name: name.to_string(),
+                    });
+                }
+            }
+            for output in &inner.outputs {
+                let name = output.pad.name();
+                if scene.output(&name).is_none() {
+                    scene.outputs.push(OutputScene {
+                        name: name.to_string(),
+                        kind: output.kind.scene(),
+                        settings: output.pad.settings(),
+                    });
+                }
+            }
+            for channel in &inner.waiting.channels {
+                if scene.channel(&channel.name).is_none() {
+                    scene.channels.push(channel.clone());
+                }
+            }
+            for output in &inner.waiting.outputs {
+                if scene.output(&output.name).is_none() {
+                    scene.outputs.push(output.clone());
+                }
+            }
+            scene
+        }
+
+        fn adopt(&self, inner: &mut Inner, scene: Scene) {
+            for pad in self.obj().sink_pads() {
+                if let (Some(pad), Some(channel)) = (
+                    pad.downcast_ref::<MixerDeskPad>(),
+                    scene.channel(&pad.name()),
+                ) {
+                    pad.keep(channel.settings);
+                }
+            }
+            for output in &inner.outputs {
+                if let Some(held) = scene.output(&output.pad.name()) {
+                    output.pad.keep(held.settings);
+                }
+            }
+            if let Some(program) = scene.output(PROGRAM) {
+                *self.program.lock().unwrap() = program.settings;
+            }
+            inner.waiting = scene;
+        }
+
+        fn recall(&self, json: &str) {
+            let scene: Scene = match serde_json::from_str(json) {
+                Ok(scene) => scene,
+                Err(error) => {
+                    gst::element_imp_warning!(
+                        self,
+                        gst::CoreError::Failed,
+                        ["cannot read the scene: {error}"]
+                    );
+                    return;
+                }
+            };
+            let mut inner = self.inner.lock().unwrap();
+            let problems = match &mut inner.running {
+                Some(running) => running.desk.recall(&scene),
+                None => Vec::new(),
+            };
+            self.adopt(&mut inner, scene);
+            drop(inner);
+            for problem in problems {
+                let waiting = match &problem {
+                    DeskError::NoChannel(name) | DeskError::NoOutput(name) => {
+                        self.obj().static_pad(name).is_some()
+                    }
+                    _ => false,
+                };
+                if !waiting {
+                    gst::element_imp_warning!(
+                        self,
+                        gst::CoreError::Failed,
+                        ["the scene skipped something: {problem}"]
+                    );
+                }
             }
         }
 
@@ -196,7 +325,7 @@ mod imp {
             inner.running.as_mut()
         }
 
-        fn channel(running: &mut Running, pad: &MixerDeskPad) -> Option<usize> {
+        fn channel(running: &mut Running, waiting: &Scene, pad: &MixerDeskPad) -> Option<usize> {
             let name = pad.name();
             if let Some(index) = running.channels.iter().position(|c| c.name == name) {
                 return Some(index);
@@ -213,6 +342,11 @@ mod imp {
                 }
             };
             apply_channel(&mut running.desk, &name, pad.settings());
+            for send in waiting.channel(&name).map_or(&[][..], |held| &held.sends) {
+                if running.desk.has_output(&send.aux) {
+                    let _ = running.desk.send(&name, &send.aux, send.db, send.tap);
+                }
+            }
             running.channels.push(Channel {
                 name: name.to_string(),
                 layout,
@@ -238,6 +372,13 @@ mod imp {
                 match added {
                     Ok(reader) => {
                         apply_output(&mut running.desk, &name, output.pad.settings());
+                        for channel in &inner.waiting.channels {
+                            if let Some(send) = channel.sends.iter().find(|send| send.aux == name)
+                                && running.desk.has_channel(&channel.name)
+                            {
+                                let _ = running.desk.send(&channel.name, &name, send.db, send.tap);
+                            }
+                        }
                         output.bus = Some(reader);
                         output.refused = false;
                     }
@@ -250,15 +391,6 @@ mod imp {
                         );
                     }
                     Err(_) => {}
-                }
-            }
-            for change in std::mem::take(&mut inner.pending) {
-                if let Err(error) = running.desk.apply(&change) {
-                    gst::element_imp_warning!(
-                        self,
-                        gst::CoreError::Failed,
-                        ["a change made before the mixer started failed: {error}"]
-                    );
                 }
             }
         }
@@ -382,6 +514,11 @@ mod imp {
                 vec![
                     pad::level("fader", "Program fader"),
                     pad::switch("mute", "Program mute", "Silences program", false),
+                    glib::ParamSpecString::builder("scene")
+                        .nick("Scene")
+                        .blurb("Every setting and send of the mix, as JSON; setting it recalls one")
+                        .mutable_playing()
+                        .build(),
                     glib::ParamSpecString::builder("snapshot")
                         .nick("Snapshot")
                         .blurb("Every channel and output with its settings and meters, as JSON")
@@ -411,6 +548,12 @@ mod imp {
         }
 
         fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
+            if pspec.name() == "scene" {
+                if let Some(json) = value.get::<Option<String>>().unwrap() {
+                    self.recall(&json);
+                }
+                return;
+            }
             let settings = {
                 let mut program = self.program.lock().unwrap();
                 match pspec.name() {
@@ -424,8 +567,15 @@ mod imp {
         }
 
         fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
-            if pspec.name() == "snapshot" {
-                return self.snapshot().to_value();
+            match pspec.name() {
+                "snapshot" => return self.snapshot().to_value(),
+                "scene" => {
+                    let scene = self.scene(&self.inner.lock().unwrap());
+                    return serde_json::to_string(&scene)
+                        .expect("a scene always serializes")
+                        .to_value();
+                }
+                _ => {}
             }
             let program = self
                 .with_desk(|desk| desk.output_settings(PROGRAM).ok())
@@ -540,6 +690,14 @@ mod imp {
                 }
                 _ => {
                     let pad = self.parent_request_new_pad(template, name, caps)?;
+                    let inner = self.inner.lock().unwrap();
+                    if let (Some(held), Some(channel)) = (
+                        pad.downcast_ref::<MixerDeskPad>(),
+                        inner.waiting.channel(&pad.name()),
+                    ) {
+                        held.keep(channel.settings);
+                    }
+                    drop(inner);
                     self.obj().child_added(&pad, &pad.name());
                     return Some(pad);
                 }
@@ -562,6 +720,9 @@ mod imp {
             let pad = gst::PadBuilder::<MixerDeskSrcPad>::from_template(template)
                 .name(name.as_str())
                 .build();
+            if let Some(held) = inner.waiting.output(&name) {
+                pad.keep(held.settings);
+            }
             inner.outputs.push(Output {
                 pad: pad.clone(),
                 kind,
@@ -660,25 +821,14 @@ mod imp {
 
         fn stop(&self) -> Result<(), gst::ErrorMessage> {
             let mut inner = self.inner.lock().unwrap();
-            if let Some(running) = inner.running.take() {
-                for pad in self.obj().sink_pads() {
-                    if let (Some(pad), Ok(settings)) = (
-                        pad.downcast_ref::<MixerDeskPad>(),
-                        running.desk.channel_settings(&pad.name()),
-                    ) {
-                        *pad.imp().settings.lock().unwrap() = settings;
-                    }
-                }
+            if inner.running.is_some() {
+                let scene = self.scene(&inner);
+                inner.running = None;
                 for output in &mut inner.outputs {
-                    if let Ok(settings) = running.desk.output_settings(&output.pad.name()) {
-                        *output.pad.imp().settings.lock().unwrap() = settings;
-                    }
                     output.bus = None;
                     output.needs_start = true;
                 }
-                if let Ok(settings) = running.desk.output_settings(PROGRAM) {
-                    *self.program.lock().unwrap() = settings;
-                }
+                self.adopt(&mut inner, scene);
             }
             inner.rate = None;
             drop(inner);
@@ -745,10 +895,12 @@ mod imp {
             };
             let frames = outbuf.size() / FRAME_BYTES;
             let mut inner = self.inner.lock().unwrap();
-            let Some(running) = self.running(&mut inner, frames) else {
+            if self.running(&mut inner, frames).is_none() {
                 return false;
-            };
-            let Some(index) = Self::channel(running, pad) else {
+            }
+            let inner = &mut *inner;
+            let running = inner.running.as_mut().expect("started above");
+            let Some(index) = Self::channel(running, &inner.waiting, pad) else {
                 return false;
             };
             let Ok(map) = inbuf.map_readable() else {
