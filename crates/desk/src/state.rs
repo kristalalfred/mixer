@@ -1,5 +1,6 @@
 use crate::{
-    BusSettings, ChannelSettings, Desk, InsertView, Loudness, Output, Result, RetimeStatus, Tap,
+    BusSettings, ChannelSettings, Desk, InsertControl, InsertView, Loudness, Output, Result,
+    RetimeStatus, Tap,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -92,7 +93,7 @@ fn level<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<f32,
     Ok(Option::<f32>::deserialize(deserializer)?.unwrap_or(f32::NEG_INFINITY))
 }
 
-impl Desk {
+impl<C: ?Sized + InsertControl> Desk<C> {
     pub fn apply(&mut self, change: &Change) -> Result<()> {
         match change {
             Change::Trim { channel, db } => self.trim(channel, *db),

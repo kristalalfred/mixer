@@ -121,3 +121,9 @@ fn a_removed_insert_keeps_its_control_until_the_engine_hands_it_back() {
     assert_eq!(desk.held_inserts(), 0);
     assert_eq!(Arc::strong_count(&alive), 1);
 }
+
+#[test]
+fn a_send_desk_can_move_between_threads() {
+    fn movable<T: Send>() {}
+    movable::<mixer_desk::SendDesk>();
+}
