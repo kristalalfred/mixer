@@ -5,11 +5,11 @@ use crate::generator::Generator;
 use crate::processes;
 use crate::spaghetti::{self, AppLink};
 use crate::stream::{self, Listening, Playing};
-use mixer_desk::{BusSettings, ChannelSettings, Desk, DeskError, PROGRAM, Report, Result, error};
+use mixer_desk::{BusSettings, ChannelSettings, Desk, PROGRAM};
 use mixer_engine::{ChannelSpec, Loudness, Reader, RetimeStatus};
+use mixer_script::report::{self, Report, Result, ScriptError, error};
 use mixer_script::{
-    ChannelDecl, Command, EngineSettings, Expectation, Layout, Metric, PlayDecl, Signal,
-    SourceChange,
+    ChannelDecl, Command, EngineSettings, Expectation, Metric, PlayDecl, Signal, SourceChange,
 };
 use mixer_signal::Feed;
 use std::collections::BTreeMap;
@@ -106,7 +106,7 @@ impl LiveSession {
                 if self.live.is_some() {
                     return error("`engine` has to come before anything else");
                 }
-                mixer_desk::merge(&mut self.settings, settings);
+                report::merge(&mut self.settings, settings);
             }
             Command::Echo(text) => return Ok(Some(Report::Text(text.clone()))),
             Command::Channel(decl) => self.live()?.add_channel(decl)?,
@@ -165,11 +165,11 @@ impl LiveSession {
             }
             Command::Expect(expectation) => {
                 let live = self.live()?;
-                let actual = match live.desk.measure(expectation)? {
+                let actual = match report::measure(&mut live.desk, expectation)? {
                     Some(actual) => actual,
                     None => live.measure(expectation)?,
                 };
-                return Ok(Some(mixer_desk::check(expectation, actual)));
+                return Ok(Some(report::check(expectation, actual)));
             }
         }
         Ok(None)
@@ -224,11 +224,11 @@ impl Live {
                 use cpal::traits::DeviceTrait;
                 clock
                     .default_output_config()
-                    .map_err(|cause| DeskError::from(cause.to_string()))?
+                    .map_err(|cause| ScriptError::from(cause.to_string()))?
                     .sample_rate()
             }
         };
-        let mut config = mixer_desk::engine_config(settings);
+        let mut config = report::engine_config(settings);
         config.sample_rate = rate;
         let (engine, control, program) = mixer_engine::new(config)?;
         let driver = Driver::start(&clock, engine, rate, settings.period)?;
@@ -277,7 +277,7 @@ impl Live {
             }
             Signal::Tone { .. } | Signal::Wav(_) | Signal::Silence => {
                 let (signal, rate) = mixer_signal::from_decl(decl, self.rate)?;
-                let mut spec = ChannelSpec::new(layout(decl), rate);
+                let mut spec = ChannelSpec::new(decl.layout, rate);
                 spec.latency = decl.latency.unwrap_or(GENERATOR_LATENCY);
                 let writer = self.desk.add_channel(&decl.name, spec)?;
                 let now = clock::now().as_secs_f64();
@@ -294,7 +294,7 @@ impl Live {
 
     fn listen(&mut self, decl: &ChannelDecl, device: &cpal::Device) -> Result<Listening> {
         let (rate, device_channels) = stream::input_config(device)?;
-        let mut spec = ChannelSpec::new(layout(decl), rate);
+        let mut spec = ChannelSpec::new(decl.layout, rate);
         spec.latency = decl.latency.unwrap_or(DEVICE_LATENCY);
         let writer = self.desk.add_channel(&decl.name, spec)?;
         match stream::listen(device, writer, device_channels) {
@@ -434,14 +434,14 @@ impl Live {
         match (expectation.metric, output) {
             (Metric::Peak, _) => {
                 let peak = self.desk.output_peak_dbfs(target)?;
-                Ok(mixer_desk::pick(expectation.side, peak) as f64)
+                Ok(report::pick(expectation.side, peak) as f64)
             }
             (Metric::Rms | Metric::Tone(_), _) => error(format!(
                 "{} is only measured in the simulator",
                 expectation.metric
             )),
             (metric, Output::Device { playing, .. }) => {
-                Ok(mixer_desk::retime_metric(metric, &playing.status.status()))
+                Ok(report::retime_metric(metric, &playing.status.status()))
             }
             (_, Output::Clock(_)) => error(format!(
                 "{target} plays on the clock device, so it is not retimed"
@@ -506,11 +506,11 @@ impl Live {
             None => (self.desk.channel_names(), self.desk.output_names()),
         };
         for name in channels {
-            let _ = write!(text, "\n{}", self.desk.channel_line(&name)?);
+            let _ = write!(text, "\n{}", report::channel_line(&mut self.desk, &name)?);
             if let Some(source) = self.sources.get(&name) {
                 let _ = write!(text, "  from {}", source.label());
             }
-            if let Some(line) = self.desk.insert_line(&name)? {
+            if let Some(line) = report::insert_line(&mut self.desk, &name)? {
                 let _ = write!(text, "\n{line}");
             }
         }
@@ -525,18 +525,18 @@ impl Live {
             let _ = write!(
                 text,
                 "\n{name:<14} peak {:>6} dBFS  {place}",
-                mixer_desk::show(peak[0].max(peak[1]) as f64),
+                report::show(peak[0].max(peak[1]) as f64),
             );
             if let Output::Device { playing, .. } = &self.outputs[&name] {
                 let _ = write!(
                     text,
                     "\n{:<14} played {}",
                     "",
-                    mixer_desk::retime_line(&playing.status.status())
+                    report::retime_line(&playing.status.status())
                 );
             }
             if name == PROGRAM {
-                let _ = write!(text, "\n{}", self.desk.loudness_line());
+                let _ = write!(text, "\n{}", report::loudness_line(&mut self.desk));
             }
         }
         Ok(text)
@@ -550,13 +550,6 @@ impl Source {
             Source::App { app, .. } => app,
             Source::Generated { label } => label,
         }
-    }
-}
-
-fn layout(decl: &ChannelDecl) -> mixer_engine::Layout {
-    match decl.layout {
-        Layout::Mono => mixer_engine::Layout::Mono,
-        Layout::Stereo => mixer_engine::Layout::Stereo,
     }
 }
 

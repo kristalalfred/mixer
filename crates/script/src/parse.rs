@@ -1,7 +1,8 @@
 use crate::{
-    ChannelDecl, Command, Comparison, EngineSettings, Expectation, Layout, Metric, PlayDecl, Side,
-    Signal, SourceChange, Tap,
+    ChannelDecl, Command, Comparison, EngineSettings, Expectation, Metric, PlayDecl, Side, Signal,
+    SourceChange,
 };
+use mixer_desk::{Layout, Tap};
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -97,8 +98,8 @@ fn parse_words(words: &[&str]) -> Result<Command> {
             aux: aux.to_string(),
             db: number(db)?,
             tap: match *tap {
-                "pre" => Tap::Pre,
-                "post" => Tap::Post,
+                "pre" => Tap::PreFader,
+                "post" => Tap::PostFader,
                 other => return error(format!("expected pre or post, got `{other}`")),
             },
         },

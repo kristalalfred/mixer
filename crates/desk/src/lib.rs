@@ -2,51 +2,74 @@ mod companions;
 
 use companions::Companions;
 use mixer_clap::{ClapError, Plugin};
-use mixer_engine::{
-    BusId, ChannelId, ChannelSpec, Control, ControlError, EngineConfig, Loudness, Reader,
-    RetimeStatus, Writer,
-};
-use mixer_script::{EngineSettings, Expectation, Metric, Side, Tap};
+use mixer_engine::{BusId, ChannelId, Control};
+use std::error::Error;
 use std::fmt;
 use std::io::Write;
 use std::time::Duration;
 
+pub use mixer_engine::{
+    ChannelSpec, ControlError, Engine, EngineConfig, Layout, Loudness, Reader, RetimeStatus, Tap,
+    Writer,
+};
+
 pub const PROGRAM: &str = "program";
 const RELEASE_PATIENCE: Duration = Duration::from_secs(2);
 
-#[derive(Debug, PartialEq)]
-pub enum Report {
-    Text(String),
-    Check { passed: bool, text: String },
-}
-
 #[derive(Debug)]
-pub struct DeskError(String);
+pub enum DeskError {
+    NameTaken(String),
+    NoChannel(String),
+    NoOutput(String),
+    NoInsert(String),
+    NotAnAux(String),
+    ProgramIsPermanent,
+    NoInsertRoom(String),
+    Engine(ControlError),
+    Insert(Box<dyn Error + Send + Sync>),
+}
 
 impl fmt::Display for DeskError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        match self {
+            DeskError::NameTaken(name) => write!(f, "the name {name} is already taken"),
+            DeskError::NoChannel(name) => write!(f, "no channel named {name}"),
+            DeskError::NoOutput(name) => write!(f, "no output named {name}"),
+            DeskError::NoInsert(name) => write!(f, "no insert named {name}"),
+            DeskError::NotAnAux(name) => write!(f, "{name} is not an aux"),
+            DeskError::ProgramIsPermanent => write!(f, "program cannot be removed"),
+            DeskError::NoInsertRoom(channel) => {
+                write!(f, "{channel} has no room for another insert")
+            }
+            DeskError::Engine(error) => error.fmt(f),
+            DeskError::Insert(error) => error.fmt(f),
+        }
     }
 }
 
-impl std::error::Error for DeskError {}
+impl Error for DeskError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            DeskError::Engine(error) => Some(error),
+            DeskError::Insert(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 impl From<ControlError> for DeskError {
     fn from(error: ControlError) -> Self {
-        DeskError(error.to_string())
-    }
-}
-
-impl From<String> for DeskError {
-    fn from(message: String) -> Self {
-        DeskError(message)
+        DeskError::Engine(error)
     }
 }
 
 pub type Result<T> = std::result::Result<T, DeskError>;
 
-pub fn error<T>(message: impl Into<String>) -> Result<T> {
-    Err(DeskError(message.into()))
+#[derive(Clone, Debug, PartialEq)]
+pub struct InsertView {
+    pub name: String,
+    pub label: String,
+    pub failure: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -161,7 +184,7 @@ impl Desk {
 
     pub fn claim(&self, name: &str) -> Result<()> {
         if self.has_channel(name) || self.has_output(name) || self.has_insert(name) {
-            return error(format!("the name {name} is already taken"));
+            return Err(DeskError::NameTaken(name.to_string()));
         }
         Ok(())
     }
@@ -248,10 +271,10 @@ impl Desk {
             })
             .map_err(|refusal| match refusal {
                 Refusal::Control(ControlError::NoFreeInsertSlot(_)) => {
-                    DeskError(format!("{channel} has no room for another insert"))
+                    DeskError::NoInsertRoom(channel.to_string())
                 }
                 Refusal::Control(error) => error.into(),
-                Refusal::Plugin(error) => DeskError(error.to_string()),
+                Refusal::Plugin(error) => DeskError::Insert(Box::new(error)),
             })?;
         let plugin = opened.expect("the insert was built from the opened plugin");
         self.plugins.hold(
@@ -273,10 +296,10 @@ impl Desk {
             .plugins
             .iter_mut()
             .find(|(_, held)| held.is_named(insert))
-            .ok_or_else(|| DeskError(format!("no insert named {insert}")))?;
+            .ok_or_else(|| DeskError::NoInsert(insert.to_string()))?;
         held.plugin
             .set(param, value)
-            .map_err(|cause| DeskError(cause.to_string()))
+            .map_err(|cause| DeskError::Insert(Box::new(cause)))
     }
 
     pub fn maintain(&mut self) -> Vec<String> {
@@ -334,7 +357,7 @@ impl Desk {
             return Ok(returns);
         }
         let id = match self.output(name)?.output {
-            Output::Program => return error("program cannot be removed"),
+            Output::Program => return Err(DeskError::ProgramIsPermanent),
             Output::Aux(id) | Output::MixMinus { id, .. } => id,
         };
         self.control.remove_bus(id)?;
@@ -366,11 +389,7 @@ impl Desk {
     pub fn send(&mut self, channel: &str, aux: &str, db: f32, tap: Tap) -> Result<()> {
         let channel = self.channel(channel)?.id;
         let Output::Aux(bus) = self.output(aux)?.output else {
-            return error(format!("{aux} is not an aux"));
-        };
-        let tap = match tap {
-            Tap::Pre => mixer_engine::Tap::PreFader,
-            Tap::Post => mixer_engine::Tap::PostFader,
+            return Err(DeskError::NotAnAux(aux.to_string()));
         };
         Ok(self.control.set_send(channel, bus, db, tap)?)
     }
@@ -426,87 +445,34 @@ impl Desk {
         self.control.program_meter().loudness
     }
 
-    // Claude: covers what the engine meters by itself; the host measures the rest
-    // from what it hears, which differs between a simulation and real devices.
-    pub fn measure(&mut self, expectation: &Expectation) -> Result<Option<f64>> {
-        let target = expectation.target.as_str();
-        Ok(Some(match expectation.metric {
-            Metric::Peak | Metric::Rms | Metric::Tone(_) => return Ok(None),
-            Metric::Dropped => match self.output(target)?.output {
-                Output::Program => self.control.program_meter().dropped_frames as f64,
-                Output::Aux(id) | Output::MixMinus { id, .. } => {
-                    self.control.bus_meter(id)?.dropped_frames as f64
-                }
-            },
-            Metric::Momentary | Metric::ShortTerm | Metric::Integrated | Metric::TruePeak => {
-                if target != PROGRAM {
-                    return error(format!(
-                        "{} is only measured on program",
-                        expectation.metric
-                    ));
-                }
-                let loudness = self.loudness();
-                match expectation.metric {
-                    Metric::Momentary => loudness.momentary_lufs,
-                    Metric::ShortTerm => loudness.short_term_lufs,
-                    Metric::Integrated => loudness.integrated_lufs,
-                    _ => loudness.max_true_peak_dbtp,
-                }
+    pub fn output_dropped_frames(&mut self, output: &str) -> Result<u64> {
+        Ok(match self.output(output)?.output {
+            Output::Program => self.control.program_meter().dropped_frames,
+            Output::Aux(id) | Output::MixMinus { id, .. } => {
+                self.control.bus_meter(id)?.dropped_frames
             }
-            Metric::InputPeak => pick(expectation.side, self.channel_peak_dbfs(target)?) as f64,
-            Metric::Correction | Metric::Buffered | Metric::Underruns | Metric::Resyncs => {
-                if !self.has_channel(target) {
-                    return Ok(None);
-                }
-                retime_metric(expectation.metric, &self.input_status(target)?)
-            }
-        }))
+        })
     }
 
-    pub fn channel_line(&mut self, name: &str) -> Result<String> {
-        let id = self.channel(name)?.id;
-        let meter = self.control.channel_meter(id)?;
-        Ok(format!(
-            "{name:<14} input-peak {:>6} dBFS  {}",
-            show(meter.peak_dbfs[0].max(meter.peak_dbfs[1]) as f64),
-            retime_line(&meter.input),
-        ))
+    pub fn inserts(&self, channel: &str) -> Result<Vec<InsertView>> {
+        self.channel(channel)?;
+        Ok(self
+            .plugins
+            .iter()
+            .filter_map(|(_, held)| {
+                let placement = held.placement.as_ref().filter(|p| p.channel == channel)?;
+                Some(InsertView {
+                    name: placement.name.clone(),
+                    label: held.plugin.name().to_string(),
+                    failure: held.plugin.failure().map(|failure| failure.to_string()),
+                })
+            })
+            .collect())
     }
 
-    pub fn insert_line(&mut self, channel: &str) -> Result<Option<String>> {
+    pub fn channel_latency_frames(&mut self, channel: &str) -> Result<u32> {
         let id = self.channel(channel)?.id;
-        let mut inserts = Vec::new();
-        for (_, held) in self.plugins.iter() {
-            let Some(placement) = held.placement.as_ref().filter(|p| p.channel == channel) else {
-                continue;
-            };
-            let plugin = &held.plugin;
-            inserts.push(match plugin.failure() {
-                None => format!("{} ({})", placement.name, plugin.name()),
-                Some(failure) => format!("{} ({}, {failure})", placement.name, plugin.name()),
-            });
-        }
-        if inserts.is_empty() {
-            return Ok(None);
-        }
-        let latency_ms = self.control.channel_latency(id)? as f64 * 1000.0 / self.rate() as f64;
-        Ok(Some(format!(
-            "{:<14} inserts {}  latency {latency_ms:.1} ms",
-            "",
-            inserts.join(", ")
-        )))
-    }
-
-    pub fn loudness_line(&mut self) -> String {
-        let loudness = self.loudness();
-        format!(
-            "{:<14} momentary {} LUFS  short-term {} LUFS  integrated {} LUFS  true-peak {} dBTP",
-            "",
-            show(loudness.momentary_lufs),
-            show(loudness.short_term_lufs),
-            show(loudness.integrated_lufs),
-            show(loudness.max_true_peak_dbtp),
-        )
+        Ok(self.control.channel_latency(id)?)
     }
 
     fn add_output(&mut self, name: &str, output: Output) {
@@ -521,7 +487,7 @@ impl Desk {
         self.channels
             .iter()
             .find(|entry| entry.name == name)
-            .ok_or_else(|| DeskError(format!("no channel named {name}")))
+            .ok_or_else(|| DeskError::NoChannel(name.to_string()))
     }
 
     fn channel_mut(&mut self, name: &str) -> &mut ChannelEntry {
@@ -535,7 +501,7 @@ impl Desk {
         self.outputs
             .iter()
             .find(|entry| entry.name == name)
-            .ok_or_else(|| DeskError(format!("no output named {name}")))
+            .ok_or_else(|| DeskError::NoOutput(name.to_string()))
     }
 
     fn output_mut(&mut self, name: &str) -> &mut OutputEntry {
@@ -565,67 +531,5 @@ impl Drop for Desk {
                 );
                 std::mem::forget(held);
             });
-    }
-}
-
-pub fn retime_metric(metric: Metric, status: &RetimeStatus) -> f64 {
-    match metric {
-        Metric::Correction => status.correction_ppm as f64,
-        Metric::Buffered => status.buffered_ms as f64,
-        Metric::Underruns => status.underruns as f64,
-        _ => status.resyncs as f64,
-    }
-}
-
-pub fn retime_line(status: &RetimeStatus) -> String {
-    format!(
-        "{:<7}  buffered {:5.1} ms  correction {:+7.1} ppm  underruns {}  resyncs {}",
-        if status.running { "running" } else { "waiting" },
-        status.buffered_ms,
-        status.correction_ppm,
-        status.underruns,
-        status.resyncs,
-    )
-}
-
-pub fn pick(side: Side, levels: [f32; 2]) -> f32 {
-    match side {
-        Side::Both => levels[0].max(levels[1]),
-        Side::Left => levels[0],
-        Side::Right => levels[1],
-    }
-}
-
-pub fn check(expectation: &Expectation, actual: f64) -> Report {
-    Report::Check {
-        passed: expectation.comparison.holds(actual),
-        text: format!("{expectation} (got {})", show(actual)),
-    }
-}
-
-pub fn merge(settings: &mut EngineSettings, update: &EngineSettings) {
-    settings.rate = update.rate.or(settings.rate);
-    settings.block = update.block.or(settings.block);
-    settings.channels = update.channels.or(settings.channels);
-    settings.buses = update.buses.or(settings.buses);
-    settings.period = update.period.or(settings.period);
-    settings.clock = update.clock.clone().or(settings.clock.take());
-}
-
-pub fn engine_config(settings: &EngineSettings) -> EngineConfig {
-    let defaults = EngineConfig::default();
-    EngineConfig {
-        sample_rate: settings.rate.unwrap_or(defaults.sample_rate),
-        block_size: settings.block.unwrap_or(defaults.block_size),
-        max_channels: settings.channels.unwrap_or(defaults.max_channels),
-        max_buses: settings.buses.unwrap_or(defaults.max_buses),
-    }
-}
-
-pub fn show(value: f64) -> String {
-    if value == f64::NEG_INFINITY {
-        "-inf".to_string()
-    } else {
-        format!("{value:.1}")
     }
 }

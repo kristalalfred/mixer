@@ -1741,7 +1741,6 @@ name = "mixer-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "mixer-desk",
  "mixer-live",
  "mixer-script",
  "mixer-sim",
@@ -1754,7 +1753,6 @@ version = "0.1.0"
 dependencies = [
  "mixer-clap",
  "mixer-engine",
- "mixer-script",
 ]
 
 [[package]]
@@ -1801,6 +1799,9 @@ dependencies = [
 [[package]]
 name = "mixer-script"
 version = "0.1.0"
+dependencies = [
+ "mixer-desk",
+]
 
 [[package]]
 name = "mixer-signal"

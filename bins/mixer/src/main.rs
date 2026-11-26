@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
-use mixer_desk::{DeskError, Report};
 use mixer_live::{LiveSession, MAINTENANCE_INTERVAL};
 use mixer_script::{Command, parse_line};
+use mixer_script::{Report, ScriptError};
 use mixer_sim::Session;
 use std::fmt::Display;
 use std::fs::File;
@@ -88,13 +88,13 @@ struct Tally {
 }
 
 trait Host {
-    fn execute(&mut self, command: &Command) -> Result<Option<Report>, DeskError>;
+    fn execute(&mut self, command: &Command) -> Result<Option<Report>, ScriptError>;
 
     fn maintain(&mut self) -> Vec<String>;
 }
 
 impl Host for Session {
-    fn execute(&mut self, command: &Command) -> Result<Option<Report>, DeskError> {
+    fn execute(&mut self, command: &Command) -> Result<Option<Report>, ScriptError> {
         Session::execute(self, command)
     }
 
@@ -104,7 +104,7 @@ impl Host for Session {
 }
 
 impl Host for LiveSession {
-    fn execute(&mut self, command: &Command) -> Result<Option<Report>, DeskError> {
+    fn execute(&mut self, command: &Command) -> Result<Option<Report>, ScriptError> {
         LiveSession::execute(self, command)
     }
 
@@ -400,7 +400,7 @@ mod tests {
     }
 
     impl Host for Counting {
-        fn execute(&mut self, _command: &Command) -> Result<Option<Report>, DeskError> {
+        fn execute(&mut self, _command: &Command) -> Result<Option<Report>, ScriptError> {
             self.executed += 1;
             Ok(None)
         }

@@ -1,4 +1,5 @@
 use crate::Expectation;
+use mixer_desk::{Layout, Tap};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -95,12 +96,6 @@ pub struct PlayDecl {
     pub latency: Option<Duration>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Layout {
-    Mono,
-    Stereo,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Signal {
     Tone { hz: f64, dbfs: f32 },
@@ -108,12 +103,6 @@ pub enum Signal {
     Silence,
     Device(String),
     App(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tap {
-    Pre,
-    Post,
 }
 
 #[derive(Clone, Debug, PartialEq)]

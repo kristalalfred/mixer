@@ -1,8 +1,9 @@
 use crate::capture::{Capture, Device, Recording};
-use mixer_desk::{Desk, DeskError, PROGRAM, Report, Result, error};
+use mixer_desk::{Desk, PROGRAM};
 use mixer_engine::{ChannelSpec, Engine};
+use mixer_script::report::{self, Report, Result, ScriptError, error};
 use mixer_script::{
-    ChannelDecl, Command, EngineSettings, Expectation, Layout, Metric, PlayDecl, Side, SourceChange,
+    ChannelDecl, Command, EngineSettings, Expectation, Metric, PlayDecl, Side, SourceChange,
 };
 use mixer_signal::{Feed, at, wav};
 use std::collections::BTreeMap;
@@ -50,7 +51,7 @@ impl Session {
                         "the simulator has no devices, so it cannot clock from \"{device}\""
                     ));
                 }
-                mixer_desk::merge(&mut self.settings, settings);
+                report::merge(&mut self.settings, settings);
             }
             Command::Echo(text) => return Ok(Some(Report::Text(text.clone()))),
             Command::Channel(decl) => self.mixer()?.add_channel(decl)?,
@@ -124,11 +125,11 @@ impl Session {
             }
             Command::Expect(expectation) => {
                 let mixer = self.mixer()?;
-                let actual = match mixer.desk.measure(expectation)? {
+                let actual = match report::measure(&mut mixer.desk, expectation)? {
                     Some(actual) => actual,
                     None => mixer.measure(expectation)?,
                 };
-                return Ok(Some(mixer_desk::check(expectation, actual)));
+                return Ok(Some(report::check(expectation, actual)));
             }
         }
         Ok(None)
@@ -169,7 +170,7 @@ impl Session {
 
 impl Mixer {
     fn new(settings: &EngineSettings) -> Result<Self> {
-        let config = mixer_desk::engine_config(settings);
+        let config = report::engine_config(settings);
         let rate = config.sample_rate;
         let block = config.block_size;
         let period_frames = match settings.period {
@@ -206,11 +207,7 @@ impl Mixer {
             ));
         }
         let (signal, source_rate) = mixer_signal::from_decl(decl, self.rate)?;
-        let layout = match decl.layout {
-            Layout::Mono => mixer_engine::Layout::Mono,
-            Layout::Stereo => mixer_engine::Layout::Stereo,
-        };
-        let mut spec = ChannelSpec::new(layout, source_rate);
+        let mut spec = ChannelSpec::new(decl.layout, source_rate);
         if let Some(latency) = decl.latency {
             spec.latency = latency;
         }
@@ -326,9 +323,9 @@ impl Mixer {
             Metric::Tone(hz) => capture.tone_dbfs(expectation.side, hz),
             metric => {
                 let status = capture.retime_status().ok_or_else(|| {
-                    DeskError::from(format!("{target} is not played on a device"))
+                    ScriptError::from(format!("{target} is not played on a device"))
                 })?;
-                mixer_desk::retime_metric(metric, &status)
+                report::retime_metric(metric, &status)
             }
         })
     }
@@ -344,8 +341,8 @@ impl Mixer {
             None => (self.desk.channel_names(), self.desk.output_names()),
         };
         for name in channels {
-            let _ = write!(text, "\n{}", self.desk.channel_line(&name)?);
-            if let Some(line) = self.desk.insert_line(&name)? {
+            let _ = write!(text, "\n{}", report::channel_line(&mut self.desk, &name)?);
+            if let Some(line) = report::insert_line(&mut self.desk, &name)? {
                 let _ = write!(text, "\n{line}");
             }
         }
@@ -354,20 +351,15 @@ impl Mixer {
             let _ = write!(
                 text,
                 "\n{name:<14} peak {:>6} dBFS  rms {:>6} dBFS  over the last {:.1} s",
-                mixer_desk::show(capture.peak_dbfs(Side::Both)),
-                mixer_desk::show(capture.rms_dbfs(Side::Both)),
+                report::show(capture.peak_dbfs(Side::Both)),
+                report::show(capture.rms_dbfs(Side::Both)),
                 capture.window_seconds(),
             );
             if let Some(status) = capture.retime_status() {
-                let _ = write!(
-                    text,
-                    "\n{:<14} played {}",
-                    "",
-                    mixer_desk::retime_line(&status)
-                );
+                let _ = write!(text, "\n{:<14} played {}", "", report::retime_line(&status));
             }
             if name == PROGRAM {
-                let _ = write!(text, "\n{}", self.desk.loudness_line());
+                let _ = write!(text, "\n{}", report::loudness_line(&mut self.desk));
             }
         }
         Ok(text)
@@ -376,13 +368,13 @@ impl Mixer {
     fn feed(&mut self, name: &str) -> Result<&mut Feed> {
         self.feeds
             .get_mut(name)
-            .ok_or_else(|| DeskError::from(format!("no channel named {name}")))
+            .ok_or_else(|| ScriptError::from(format!("no channel named {name}")))
     }
 
     fn capture(&mut self, name: &str) -> Result<&mut Capture> {
         self.captures
             .get_mut(name)
-            .ok_or_else(|| DeskError::from(format!("no output named {name}")))
+            .ok_or_else(|| ScriptError::from(format!("no output named {name}")))
     }
 }
 

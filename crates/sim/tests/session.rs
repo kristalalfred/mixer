@@ -1,4 +1,4 @@
-use mixer_desk::Report;
+use mixer_script::Report;
 use mixer_script::parse_line;
 use mixer_sim::Session;
 
