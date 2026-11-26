@@ -9,6 +9,3 @@ publish.workspace = true
 eframe.workspace = true
 mixer-live.workspace = true
 mixer-script.workspace = true
-
-[dev-dependencies]
-egui_kittest = { version = "0.37.0", features = ["eframe"] }

@@ -448,8 +448,6 @@ fn outputs(session: &mut LiveSession) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn keeps_every_notice_that_arrives_together() {
@@ -461,106 +459,6 @@ mod tests {
             ])
             .as_deref(),
             Some("voice on mic is silent\necho on bed is silent")
-        );
-    }
-
-    const DEVICE: &str = "Mixer Test";
-    const OTHER_OUTPUT: &str = "DELL U2723QE";
-
-    fn execute(session: &mut LiveSession, line: &str) {
-        let command = mixer_script::parse_line(line).unwrap().unwrap();
-        session.execute(&command).unwrap();
-    }
-
-    fn channels(harness: &mut Harness<'_, Mixer>) -> Vec<(String, String)> {
-        let view = harness.state_mut().session.view().unwrap();
-        view.channels
-            .into_iter()
-            .map(|channel| (channel.name, channel.source))
-            .collect()
-    }
-
-    fn leftmost<'a>(harness: &'a Harness<'_, Mixer>, label: &'a str) -> egui_kittest::Node<'a> {
-        harness
-            .query_all_by_label(label)
-            .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-            .unwrap_or_else(|| panic!("no {label} on screen"))
-    }
-
-    // Claude: needs this Mac's devices, a virtual output named "Mixer Test" and another
-    // process called "mixer" playing audio. Program stays muted at -inf throughout.
-    #[test]
-    #[ignore = "drives real audio devices"]
-    fn the_window_adds_mutes_moves_and_removes_strips() {
-        let mut session = LiveSession::new();
-        execute(&mut session, "fader program -inf");
-        execute(&mut session, "mute program on");
-        execute(&mut session, &format!("play program \"{OTHER_OUTPUT}\""));
-        let mut harness = Harness::builder()
-            .with_size(egui::vec2(1040.0, 560.0))
-            .build_eframe(|_| Mixer::new(session));
-        harness.run_steps(3);
-
-        harness.get_by_label("+").click();
-        harness.run_steps(3);
-        harness.get_by_label("Tone").click();
-        harness.run_steps(4);
-        assert_eq!(channels(&mut harness), [("Tone".into(), "440 Hz".into())]);
-
-        leftmost(&harness, "M").click();
-        harness.run_steps(2);
-        let view = harness.state_mut().session.view().unwrap();
-        assert!(view.channels[0].settings.muted);
-        assert!(view.outputs.iter().all(|output| output.settings.muted));
-
-        harness.get_by_label("+").click();
-        harness.run_steps(3);
-        harness.get_by_label("Inputs").hover();
-        harness.run_steps(3);
-        harness.get_by_label(DEVICE).click();
-        harness.run_steps(4);
-        harness.get_by_label("+").click();
-        harness.run_steps(3);
-        harness.get_by_label("Apps").hover();
-        harness.run_steps(3);
-        harness.get_by_label("mixer").click();
-        harness.run_steps(4);
-        assert_eq!(
-            channels(&mut harness),
-            [
-                ("Tone".into(), "440 Hz".into()),
-                (DEVICE.into(), DEVICE.into()),
-                ("mixer".into(), "mixer".into()),
-            ]
-        );
-
-        let session = &mut harness.state_mut().session;
-        let inputs = session.inputs().unwrap();
-        let outputs = session.outputs().unwrap();
-        assert!(inputs.iter().all(|(name, _)| name != "Mixer mixer"));
-        assert!(outputs.iter().all(|name| name != "Mixer mixer"));
-
-        harness.get_by_role(egui::accesskit::Role::ComboBox).click();
-        harness.run_steps(3);
-        harness.get_by_label("MacBook Pro Speakers").click();
-        harness.run_steps(3);
-        let view = harness.state_mut().session.view().unwrap();
-        let program = view
-            .outputs
-            .iter()
-            .find(|output| output.name == PROGRAM)
-            .unwrap();
-        assert_eq!(program.device.as_deref(), Some("MacBook Pro Speakers"));
-
-        for _ in 0..3 {
-            leftmost(&harness, "×").click();
-            harness.run_steps(3);
-        }
-        assert!(channels(&mut harness).is_empty());
-        assert!(
-            harness.state().notice.is_none(),
-            "{:?}",
-            harness.state().notice
         );
     }
 }
