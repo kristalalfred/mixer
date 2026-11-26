@@ -45,8 +45,16 @@ web port="8030": wasm
 devices:
     cargo run --quiet --release --bin mixer -- devices
 
+# Install the mixer CLI and the GStreamer plugin for this user
 install:
     cargo install --quiet --locked --path bins/mixer
+    cargo build --quiet --release -p mixer-gst
+    mkdir -p ~/.local/share/gstreamer-1.0/plugins
+    cp target/release/libgstmixer.dylib ~/.local/share/gstreamer-1.0/plugins/
+
+# Play a GStreamer pipeline through the mixerdesk element, by default two tones on the speakers
+gst *pipeline="mixerdesk name=m sink_0::pan=-0.6 sink_1::pan=0.6 ! queue ! audioconvert ! autoaudiosink audiotestsrc is-live=true freq=220 volume=0.2 ! m.sink_0 audiotestsrc is-live=true freq=330 volume=0.2 ! m.sink_1": install
+    gst-launch-1.0 {{pipeline}}
 
 # Run every scenario and fail if any expectation fails
 scenarios:

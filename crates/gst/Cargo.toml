@@ -1,0 +1,26 @@
+[package]
+name = "mixer-gst"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A mixing desk with aux buses and mix-minus returns"
+repository = "https://github.com/kristalalfred/mixer"
+
+[lib]
+name = "gstmixer"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gst = { package = "gstreamer", version = "0.25" }
+gst-audio = { package = "gstreamer-audio", version = "0.25" }
+gst-base = { package = "gstreamer-base", version = "0.25" }
+mixer-desk = { workspace = true, default-features = false }
+serde_json.workspace = true
+
+[dev-dependencies]
+gst-app = { package = "gstreamer-app", version = "0.25" }
+serde_json.workspace = true
+
+[build-dependencies]
+gst-plugin-version-helper = "0.8"
