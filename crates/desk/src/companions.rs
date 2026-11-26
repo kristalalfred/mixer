@@ -34,15 +34,17 @@ impl<T> Companions<T> {
     }
 
     // Claude: waiting without a bound would hang a caller that still owns an idle
-    // engine, so whatever the engine has not handed back by then goes to leak.
+    // engine, so whatever the engine has not handed back by then goes to leak. In
+    // WebAssembly nothing else can hand an insert back while this waits, and the
+    // clock panics, so it leaks at once.
     pub fn settle(&mut self, control: &mut Control, patience: Duration, mut leak: impl FnMut(T)) {
-        let deadline = Instant::now() + patience;
-        loop {
-            self.reclaim(control);
-            if self.held.is_empty() || Instant::now() >= deadline {
-                break;
+        self.reclaim(control);
+        if !self.held.is_empty() && cfg!(not(target_family = "wasm")) {
+            let deadline = Instant::now() + patience;
+            while !self.held.is_empty() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+                self.reclaim(control);
             }
-            std::thread::sleep(Duration::from_millis(1));
         }
         for (_, companion) in self.held.drain(..) {
             leak(companion);

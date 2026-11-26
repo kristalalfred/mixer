@@ -1,7 +1,8 @@
 mod companions;
+#[cfg(feature = "clap")]
+mod plugin;
 
 use companions::Companions;
-use mixer_clap::{ClapError, Plugin};
 use mixer_engine::{BusId, ChannelId, Control};
 use std::error::Error;
 use std::fmt;
@@ -9,9 +10,25 @@ use std::io::Write;
 use std::time::Duration;
 
 pub use mixer_engine::{
-    ChannelSpec, ControlError, Engine, EngineConfig, Layout, Loudness, Reader, RetimeStatus, Tap,
-    Writer,
+    ChannelSpec, ControlError, Engine, EngineConfig, Insert, InsertSpec, Layout, Loudness, Reader,
+    RetimeStatus, Tap, Writer,
 };
+
+pub type BoxError = Box<dyn Error + Send + Sync>;
+
+// Claude: the control-thread half of an insert, kept by the desk until the engine
+// has handed the processing half back and Control has dropped it.
+pub trait InsertControl {
+    fn label(&self) -> &str;
+
+    fn set(&mut self, param: &str, value: &str) -> std::result::Result<(), BoxError>;
+
+    fn poll(&mut self) {}
+
+    fn failure(&self) -> Option<String> {
+        None
+    }
+}
 
 pub const PROGRAM: &str = "program";
 const RELEASE_PATIENCE: Duration = Duration::from_secs(2);
@@ -26,7 +43,7 @@ pub enum DeskError {
     ProgramIsPermanent,
     NoInsertRoom(String),
     Engine(ControlError),
-    Insert(Box<dyn Error + Send + Sync>),
+    Insert(BoxError),
 }
 
 impl fmt::Display for DeskError {
@@ -118,7 +135,7 @@ struct OutputEntry {
 }
 
 struct Held {
-    plugin: Plugin,
+    control: Box<dyn InsertControl>,
     placement: Option<Placement>,
 }
 
@@ -138,7 +155,7 @@ impl Held {
 
 enum Refusal {
     Control(ControlError),
-    Plugin(ClapError),
+    Insert(BoxError),
 }
 
 impl From<ControlError> for Refusal {
@@ -147,17 +164,11 @@ impl From<ControlError> for Refusal {
     }
 }
 
-impl From<ClapError> for Refusal {
-    fn from(error: ClapError) -> Self {
-        Refusal::Plugin(error)
-    }
-}
-
 pub struct Desk {
     control: Control,
     channels: Vec<ChannelEntry>,
     outputs: Vec<OutputEntry>,
-    plugins: Companions<Held>,
+    inserts: Companions<Held>,
 }
 
 impl Desk {
@@ -170,7 +181,7 @@ impl Desk {
                 output: Output::Program,
                 settings: BusSettings::default(),
             }],
-            plugins: Companions::new(),
+            inserts: Companions::new(),
         }
     }
 
@@ -198,11 +209,11 @@ impl Desk {
     }
 
     pub fn has_insert(&self, name: &str) -> bool {
-        self.plugins.iter().any(|(_, held)| held.is_named(name))
+        self.inserts.iter().any(|(_, held)| held.is_named(name))
     }
 
-    pub fn loaded_plugins(&self) -> usize {
-        self.plugins.len()
+    pub fn held_inserts(&self) -> usize {
+        self.inserts.len()
     }
 
     pub fn channel_names(&self) -> Vec<String> {
@@ -257,30 +268,40 @@ impl Desk {
         Ok(reader)
     }
 
-    pub fn add_insert(&mut self, channel: &str, name: &str, plugin: &str) -> Result<()> {
+    pub fn add_insert<C, I, E>(
+        &mut self,
+        channel: &str,
+        name: &str,
+        build: impl FnOnce(&InsertSpec) -> std::result::Result<(C, I), E>,
+    ) -> Result<()>
+    where
+        C: InsertControl + 'static,
+        I: Insert + 'static,
+        E: Into<BoxError>,
+    {
         self.claim(name)?;
         let channel_id = self.channel(channel)?.id;
-        let mut opened = None;
+        let mut built = None;
         let id = self
             .control
             .add_insert(channel_id, |spec| -> std::result::Result<_, Refusal> {
-                let mut plugin = Plugin::open(plugin)?;
-                let processor = plugin.activate(spec)?;
-                opened = Some(plugin);
-                Ok(processor)
+                let (control, insert) =
+                    build(spec).map_err(|error| Refusal::Insert(error.into()))?;
+                built = Some(control);
+                Ok(insert)
             })
             .map_err(|refusal| match refusal {
                 Refusal::Control(ControlError::NoFreeInsertSlot(_)) => {
                     DeskError::NoInsertRoom(channel.to_string())
                 }
                 Refusal::Control(error) => error.into(),
-                Refusal::Plugin(error) => DeskError::Insert(Box::new(error)),
+                Refusal::Insert(error) => DeskError::Insert(error),
             })?;
-        let plugin = opened.expect("the insert was built from the opened plugin");
-        self.plugins.hold(
+        let control = built.expect("the insert was built along with its control");
+        self.inserts.hold(
             id,
             Held {
-                plugin,
+                control: Box::new(control),
                 placement: Some(Placement {
                     name: name.to_string(),
                     channel: channel.to_string(),
@@ -293,30 +314,28 @@ impl Desk {
 
     pub fn set_param(&mut self, insert: &str, param: &str, value: &str) -> Result<()> {
         let (_, held) = self
-            .plugins
+            .inserts
             .iter_mut()
             .find(|(_, held)| held.is_named(insert))
             .ok_or_else(|| DeskError::NoInsert(insert.to_string()))?;
-        held.plugin
-            .set(param, value)
-            .map_err(|cause| DeskError::Insert(Box::new(cause)))
+        held.control.set(param, value).map_err(DeskError::Insert)
     }
 
     pub fn maintain(&mut self) -> Vec<String> {
-        self.plugins.reclaim(&mut self.control);
+        self.inserts.reclaim(&mut self.control);
         let mut notices = Vec::new();
-        for (_, held) in self.plugins.iter_mut() {
-            held.plugin.poll();
+        for (_, held) in self.inserts.iter_mut() {
+            held.control.poll();
             if let Some(placement) = &mut held.placement
                 && !placement.failure_told
-                && let Some(failure) = held.plugin.failure()
+                && let Some(failure) = held.control.failure()
             {
                 placement.failure_told = true;
                 notices.push(format!(
                     "{} on {} is silent: {} {failure}",
                     placement.name,
                     placement.channel,
-                    held.plugin.name()
+                    held.control.label()
                 ));
             }
         }
@@ -325,7 +344,7 @@ impl Desk {
 
     pub fn remove(&mut self, name: &str) -> Result<Vec<String>> {
         if let Some((id, held)) = self
-            .plugins
+            .inserts
             .iter_mut()
             .find(|(_, held)| held.is_named(name))
         {
@@ -336,7 +355,7 @@ impl Desk {
         if let Some(index) = self.channels.iter().position(|entry| entry.name == name) {
             self.control.remove_channel(self.channels[index].id)?;
             self.channels.remove(index);
-            for (_, held) in self.plugins.iter_mut() {
+            for (_, held) in self.inserts.iter_mut() {
                 if held
                     .placement
                     .as_ref()
@@ -457,14 +476,14 @@ impl Desk {
     pub fn inserts(&self, channel: &str) -> Result<Vec<InsertView>> {
         self.channel(channel)?;
         Ok(self
-            .plugins
+            .inserts
             .iter()
             .filter_map(|(_, held)| {
                 let placement = held.placement.as_ref().filter(|p| p.channel == channel)?;
                 Some(InsertView {
                     name: placement.name.clone(),
-                    label: held.plugin.name().to_string(),
-                    failure: held.plugin.failure().map(|failure| failure.to_string()),
+                    label: held.control.label().to_string(),
+                    failure: held.control.failure(),
                 })
             })
             .collect())
@@ -513,21 +532,22 @@ impl Desk {
 }
 
 // Claude: hosts drop the engine, or let it hand back every insert, before the desk.
-// Otherwise the desk asks for its inserts back and waits a while; a plugin whose
-// processor is still out after that stays loaded, since dropping it would leak it.
+// Otherwise the desk asks for its inserts back and waits a while; an insert whose
+// processing half is still out after that keeps its control half alive for good,
+// since a plugin dropped under its processor leaks it.
 impl Drop for Desk {
     fn drop(&mut self) {
-        for (id, held) in self.plugins.iter_mut() {
+        for (id, held) in self.inserts.iter_mut() {
             if held.placement.take().is_some() {
                 let _ = self.control.remove_insert(id);
             }
         }
-        self.plugins
+        self.inserts
             .settle(&mut self.control, RELEASE_PATIENCE, |held| {
                 let _ = writeln!(
                     std::io::stderr(),
                     "warning: {} is still processing in an engine that was not stopped, so it stays loaded",
-                    held.plugin.name()
+                    held.control.label()
                 );
                 std::mem::forget(held);
             });

@@ -73,7 +73,7 @@ fn drop_desk_then_engine_after(hold: Duration) -> (Instant, Instant) {
     let _writer = desk
         .add_channel("mic", ChannelSpec::new(Layout::Mono, 48_000))
         .unwrap();
-    desk.add_insert("mic", "voice", "Voice Modulator").unwrap();
+    desk.add_plugin("mic", "voice", "Voice Modulator").unwrap();
 
     let (idle, idled) = mpsc::channel::<()>();
     let (release, released) = mpsc::channel::<()>();

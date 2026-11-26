@@ -6,6 +6,7 @@ check: lint test scenarios
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -p mixer-desk --no-default-features --target wasm32-unknown-unknown -- -D warnings
 
 # Run tests, optionally filtered: just test mix_minus
 test *filter:

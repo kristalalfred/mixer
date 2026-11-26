@@ -92,7 +92,7 @@ impl Session {
                 channel,
                 name,
                 plugin,
-            } => self.mixer()?.desk.add_insert(channel, name, plugin)?,
+            } => self.mixer()?.desk.add_plugin(channel, name, plugin)?,
             Command::Param {
                 insert,
                 param,
@@ -388,7 +388,7 @@ mod tests {
     }
 
     fn loaded_plugins(session: &Session) -> usize {
-        session.mixer.as_ref().unwrap().desk.loaded_plugins()
+        session.mixer.as_ref().unwrap().desk.held_inserts()
     }
 
     #[test]

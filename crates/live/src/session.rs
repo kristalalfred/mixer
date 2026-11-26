@@ -138,7 +138,7 @@ impl LiveSession {
                 channel,
                 name,
                 plugin,
-            } => self.live()?.desk.add_insert(channel, name, plugin)?,
+            } => self.live()?.desk.add_plugin(channel, name, plugin)?,
             Command::Param {
                 insert,
                 param,
