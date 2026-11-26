@@ -62,3 +62,25 @@ fn a_missed_block_is_an_underrun_and_a_backlog_is_dropped() {
     assert!(status.running);
     assert_eq!((status.resyncs, status.buffered_ms), (1, 0.0));
 }
+
+#[test]
+fn settings_given_before_the_first_block_hold_from_its_first_sample() {
+    let (mut engine, mut control, mut program) = mixer_engine::new(config()).unwrap();
+    let (closed, mut closed_input) = control
+        .add_channel(ChannelSpec::direct(Layout::Mono))
+        .unwrap();
+    control.set_fader(closed, f32::NEG_INFINITY).unwrap();
+    let (bus, mut aux) = control.add_aux().unwrap();
+    control.set_bus_mute(bus, true).unwrap();
+    control
+        .set_send(closed, bus, 0.0, mixer_engine::Tap::PreFader)
+        .unwrap();
+
+    closed_input.push(&[1.0; BLOCK], time(0));
+    engine.process(time(0));
+    let mut out = vec![0.0; 2 * BLOCK];
+    assert_eq!(program.read(&mut out), BLOCK);
+    assert!(out.iter().all(|sample| *sample == 0.0));
+    assert_eq!(aux.read(&mut out), BLOCK);
+    assert!(out.iter().all(|sample| *sample == 0.0));
+}

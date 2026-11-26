@@ -68,6 +68,12 @@ impl Strip {
         self.pan_right.set(right);
     }
 
+    pub fn settle(&mut self) {
+        self.pan_left.settle();
+        self.pan_right.settle();
+        self.fader.settle();
+    }
+
     pub fn fade_out(&mut self) {
         self.present = false;
         self.update_on();

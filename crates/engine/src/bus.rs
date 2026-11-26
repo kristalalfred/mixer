@@ -32,6 +32,7 @@ pub(crate) struct BusOutput {
     on: Ramp,
     peak: PeakMeter,
     writer: Writer,
+    started: bool,
 }
 
 impl BusOutput {
@@ -42,6 +43,7 @@ impl BusOutput {
             on: Ramp::new(1.0, ramp_samples),
             peak: PeakMeter::new(config.sample_rate, config.block_size),
             writer,
+            started: false,
         }
     }
 
@@ -53,6 +55,11 @@ impl BusOutput {
     }
 
     pub fn finish(&mut self, mix: &mut [f32], time: Duration) {
+        if !self.started {
+            self.started = true;
+            self.fader.settle();
+            self.on.settle();
+        }
         for [left, right] in mix.as_chunks_mut::<2>().0 {
             let gain = self.fader.advance() * self.on.advance();
             *left *= gain;

@@ -33,6 +33,10 @@ impl Ramp {
         self.remaining = 0;
     }
 
+    pub fn settle(&mut self) {
+        self.jump(self.target);
+    }
+
     pub fn advance(&mut self) -> f32 {
         if self.remaining > 0 {
             self.remaining -= 1;

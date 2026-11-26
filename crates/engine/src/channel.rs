@@ -46,6 +46,7 @@ pub(crate) struct Channel {
     contribution: Vec<f32>,
     peak: PeakMeter,
     ramp_samples: u32,
+    started: bool,
     removing: bool,
 }
 
@@ -68,6 +69,7 @@ impl Channel {
             contribution: vec![0.0; stereo_block],
             peak: PeakMeter::new(config.sample_rate, config.block_size),
             ramp_samples,
+            started: false,
             removing: false,
         }
     }
@@ -117,7 +119,18 @@ impl Channel {
         &self.input
     }
 
+    // Claude: settings given before the first block take hold at once; only the
+    // fade-in that every new channel gets still ramps.
     pub fn process(&mut self, time: Duration) {
+        if !self.started {
+            self.started = true;
+            self.trim.settle();
+            self.strip.settle();
+            self.program.settle();
+            for send in &mut self.sends {
+                send.gain.settle();
+            }
+        }
         self.input.read(&mut self.input_block, time);
         self.trim
             .apply(&mut self.input_block, self.strip.layout().channels());
