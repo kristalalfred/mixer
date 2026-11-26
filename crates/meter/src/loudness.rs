@@ -4,7 +4,8 @@ const WINDOW_MS: u32 = 100;
 const MOMENTARY_WINDOWS: usize = 4;
 const SHORT_TERM_WINDOWS: usize = 30;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Loudness {
     pub momentary_lufs: f64,
     pub short_term_lufs: f64,

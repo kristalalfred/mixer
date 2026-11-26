@@ -15,7 +15,8 @@ pub struct RetimeSpec {
     pub latency: Duration,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RetimeStatus {
     pub running: bool,
     pub buffered_ms: f32,

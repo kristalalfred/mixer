@@ -6,9 +6,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde.workspace = true
 mixer-clap = { workspace = true, optional = true }
 mixer-engine.workspace = true
 
 [features]
 default = ["clap"]
 clap = ["dep:mixer-clap"]
+
+[dev-dependencies]
+serde_json.workspace = true

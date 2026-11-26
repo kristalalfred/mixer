@@ -1261,6 +1261,7 @@ dependencies = [
  "mixer-dsp",
  "rtrb",
  "rubato",
+ "serde",
 ]
 
 [[package]]
@@ -1293,6 +1294,8 @@ version = "0.1.0"
 dependencies = [
  "mixer-clap",
  "mixer-engine",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1309,6 +1312,7 @@ dependencies = [
  "mixer-meter",
  "mixer-strip",
  "rtrb",
+ "serde",
  "triple_buffer",
 ]
 
@@ -1334,6 +1338,7 @@ name = "mixer-meter"
 version = "0.1.0"
 dependencies = [
  "ebur128",
+ "serde",
 ]
 
 [[package]]
@@ -1368,6 +1373,7 @@ name = "mixer-strip"
 version = "0.1.0"
 dependencies = [
  "mixer-dsp",
+ "serde",
 ]
 
 [[package]]

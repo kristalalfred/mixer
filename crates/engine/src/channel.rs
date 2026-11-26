@@ -6,9 +6,11 @@ use mixer_meter::PeakMeter;
 use mixer_strip::{Layout, Strip};
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tap {
+    #[serde(rename = "pre")]
     PreFader,
+    #[serde(rename = "post")]
     PostFader,
 }
 

@@ -1,6 +1,7 @@
 use mixer_dsp::{Ramp, constant_power_pan, stereo_balance};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Layout {
     Mono,
     Stereo,

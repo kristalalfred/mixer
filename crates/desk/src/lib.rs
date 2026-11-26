@@ -1,6 +1,7 @@
 mod companions;
 #[cfg(feature = "clap")]
 mod plugin;
+mod state;
 
 use companions::Companions;
 use mixer_engine::{BusId, ChannelId, Control};
@@ -13,6 +14,8 @@ pub use mixer_engine::{
     ChannelSpec, ControlError, Engine, EngineConfig, Insert, InsertSpec, Layout, Loudness, Reader,
     RetimeStatus, Tap, Writer,
 };
+
+pub use state::{Change, ChannelState, OutputKind, OutputState, SendState, Snapshot};
 
 pub type BoxError = Box<dyn Error + Send + Sync>;
 
@@ -82,14 +85,15 @@ impl From<ControlError> for DeskError {
 
 pub type Result<T> = std::result::Result<T, DeskError>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct InsertView {
     pub name: String,
     pub label: String,
     pub failure: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChannelSettings {
     pub trim_db: f32,
     pub fader_db: f32,
@@ -110,7 +114,8 @@ impl Default for ChannelSettings {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BusSettings {
     pub fader_db: f32,
     pub muted: bool,
@@ -126,6 +131,7 @@ struct ChannelEntry {
     name: String,
     id: ChannelId,
     settings: ChannelSettings,
+    sends: Vec<SendState>,
 }
 
 struct OutputEntry {
@@ -245,6 +251,7 @@ impl Desk {
             name: name.to_string(),
             id,
             settings: ChannelSettings::default(),
+            sends: Vec::new(),
         });
         Ok(writer)
     }
@@ -381,6 +388,9 @@ impl Desk {
         };
         self.control.remove_bus(id)?;
         self.outputs.retain(|entry| entry.name != name);
+        for channel in &mut self.channels {
+            channel.sends.retain(|send| send.aux != name);
+        }
         Ok(vec![name.to_string()])
     }
 
@@ -406,11 +416,22 @@ impl Desk {
     }
 
     pub fn send(&mut self, channel: &str, aux: &str, db: f32, tap: Tap) -> Result<()> {
-        let channel = self.channel(channel)?.id;
+        let id = self.channel(channel)?.id;
         let Output::Aux(bus) = self.output(aux)?.output else {
             return Err(DeskError::NotAnAux(aux.to_string()));
         };
-        Ok(self.control.set_send(channel, bus, db, tap)?)
+        self.control.set_send(id, bus, db, tap)?;
+        let sends = &mut self.channel_mut(channel).sends;
+        let send = SendState {
+            aux: aux.to_string(),
+            db,
+            tap,
+        };
+        match sends.iter_mut().find(|send| send.aux == aux) {
+            Some(existing) => *existing = send,
+            None => sends.push(send),
+        }
+        Ok(())
     }
 
     pub fn fader(&mut self, target: &str, db: f32) -> Result<()> {
