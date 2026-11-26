@@ -1,12 +1,12 @@
 default: check
 
-# Format check, lint, unit tests and every scenario
-check: lint test scenarios
+# Format check, lint, unit tests, browser tests and every scenario
+check: lint test web-test scenarios
 
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo clippy -p mixer-desk --no-default-features --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p mixer-desk -p mixer-web --no-default-features --target wasm32-unknown-unknown -- -D warnings
 
 # Run tests, optionally filtered: just test mix_minus
 test *filter:
@@ -26,6 +26,21 @@ live *script:
 # Open the mixer window, optionally starting from a script
 ui *script:
     cargo run --quiet --release --bin mixer -- ui {{script}}
+
+# Build the WebAssembly mixer into web/
+wasm:
+    cargo build --quiet --release -p mixer-web --target wasm32-unknown-unknown
+    cp target/wasm32-unknown-unknown/release/mixer_web.wasm web/mixer.wasm
+
+# Run the browser tests in headless Chromium
+web-test: wasm
+    pnpm --dir web install --frozen-lockfile --silent
+    pnpm --dir web exec playwright install chromium-headless-shell
+    pnpm --dir web test
+
+# Serve the browser mixer at http://localhost:8030
+web port="8030": wasm
+    python3 -m http.server {{port}} --bind 127.0.0.1 --directory web
 
 devices:
     cargo run --quiet --release --bin mixer -- devices

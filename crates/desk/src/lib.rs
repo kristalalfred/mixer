@@ -178,6 +178,11 @@ pub struct Desk {
 }
 
 impl Desk {
+    pub fn create(config: EngineConfig) -> Result<(Desk, Engine, Reader)> {
+        let (engine, control, program) = mixer_engine::new(config)?;
+        Ok((Desk::new(control), engine, program))
+    }
+
     pub fn new(control: Control) -> Self {
         Self {
             control,

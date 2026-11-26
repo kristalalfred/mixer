@@ -21,6 +21,7 @@ mixer-ui = { path = "crates/ui" }
 mixer-script = { path = "crates/script" }
 mixer-sim = { path = "crates/sim" }
 mixer-clap = { path = "crates/clap" }
+mixer-web = { path = "crates/web" }
 
 assert_no_alloc = "1.1.2"
 clack-extensions = "0.2.0"

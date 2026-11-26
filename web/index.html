@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mixer</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="demo.css">
+<script type="module" src="demo.js"></script>
+</head>
+<body>
+<header>
+  <div class="sources">
+    <button data-source="tone">+ Tone</button>
+    <button data-source="mic">+ Mic</button>
+    <button data-source="file">+ File</button>
+    <input type="file" accept="audio/*" hidden>
+  </div>
+  <output class="notice" hidden></output>
+</header>
+<main>
+  <section class="strips"></section>
+  <section class="program"></section>
+</main>
+<div class="start">
+  <button aria-label="Start">▶</button>
+</div>
+<template id="strip">
+  <article class="strip">
+    <div class="top">
+      <span class="name"></span>
+      <button class="remove" aria-label="Remove">×</button>
+    </div>
+    <div class="level">
+      <canvas class="meter" width="14" height="240"></canvas>
+      <input class="fader" type="range" min="0" max="1000" aria-label="Fader">
+    </div>
+    <span class="db"></span>
+    <input class="pan" type="range" min="-100" max="100" value="0" aria-label="Pan">
+    <button class="mute" aria-pressed="false">M</button>
+  </article>
+</template>
+</body>
+</html>
