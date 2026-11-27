@@ -1,6 +1,6 @@
 use crate::{
-    BusSettings, Change, ChannelSettings, Desk, DeskError, InsertControl, OutputKind, ParamState,
-    Result, SendState,
+    BusSettings, Change, ChannelSettings, Desk, DeskError, OutputKind, ParamState, Result,
+    SendState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -127,7 +127,7 @@ impl Scene {
     }
 }
 
-impl<C: ?Sized + InsertControl> Desk<C> {
+impl Desk {
     pub fn scene(&self) -> Scene {
         Scene {
             channels: self

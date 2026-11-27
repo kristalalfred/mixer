@@ -5,6 +5,7 @@ mod params;
 mod plugin;
 mod ports;
 mod processor;
+mod threaded;
 
 #[cfg(test)]
 mod tests;
@@ -12,3 +13,4 @@ mod tests;
 pub use error::{ClapError, Failure};
 pub use plugin::Plugin;
 pub use processor::Processor;
+pub use threaded::ThreadedPlugin;

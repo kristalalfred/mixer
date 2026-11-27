@@ -5,6 +5,7 @@ mod fixture;
 mod lifecycle;
 mod raw;
 mod realtime;
+mod threaded;
 
 use assert_no_alloc::AllocDisabler;
 use mixer_engine::{InsertSpec, Layout};

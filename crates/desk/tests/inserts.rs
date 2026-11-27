@@ -123,7 +123,7 @@ fn a_removed_insert_keeps_its_control_until_the_engine_hands_it_back() {
 }
 
 #[test]
-fn a_send_desk_can_move_between_threads() {
+fn a_desk_can_move_between_threads() {
     fn movable<T: Send>() {}
-    movable::<mixer_desk::SendDesk>();
+    movable::<Desk>();
 }

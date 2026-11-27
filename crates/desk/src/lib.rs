@@ -19,30 +19,14 @@ pub use mixer_engine::{
 pub use scene::{ChannelScene, InsertScene, OutputScene, Scene};
 pub use state::{Change, ChannelState, OutputKind, OutputState, ParamState, SendState, Snapshot};
 
-pub type SendDesk = Desk<dyn InsertControl + Send>;
-
-impl<K: InsertControl + 'static> From<K> for Box<dyn InsertControl> {
-    fn from(control: K) -> Self {
-        Box::new(control)
-    }
-}
-
-impl<K: InsertControl + Send + 'static> From<K> for Box<dyn InsertControl + Send> {
-    fn from(control: K) -> Self {
-        Box::new(control)
-    }
-}
-
 pub type BoxError = Box<dyn Error + Send + Sync>;
 
 // Claude: the control-thread half of an insert, kept by the desk until the engine
 // has handed the processing half back and Control has dropped it.
-pub trait InsertControl {
+pub trait InsertControl: Send {
     fn label(&self) -> &str;
 
     fn set(&mut self, param: &str, value: &str) -> std::result::Result<(), BoxError>;
-
-    fn poll(&mut self) {}
 
     fn failure(&self) -> Option<String> {
         None
@@ -160,8 +144,8 @@ struct OutputEntry {
     settings: BusSettings,
 }
 
-struct Held<C: ?Sized> {
-    control: Box<C>,
+struct Held {
+    control: Box<dyn InsertControl>,
     placement: Option<Placement>,
 }
 
@@ -172,7 +156,7 @@ struct Placement {
     failure_told: bool,
 }
 
-impl<C: ?Sized> Held<C> {
+impl Held {
     fn is_named(&self, name: &str) -> bool {
         self.placement
             .as_ref()
@@ -191,17 +175,14 @@ impl From<ControlError> for Refusal {
     }
 }
 
-// Claude: C is what the desk keeps of each insert on its own thread. The default
-// takes any insert, CLAP plugins included, which must stay on the thread that
-// opened them; a SendDesk only takes inserts that may move, so it can be shared.
-pub struct Desk<C: ?Sized + InsertControl = dyn InsertControl> {
+pub struct Desk {
     control: Control,
     channels: Vec<ChannelEntry>,
     outputs: Vec<OutputEntry>,
-    inserts: Companions<Held<C>>,
+    inserts: Companions<Held>,
 }
 
-impl<C: ?Sized + InsertControl> Desk<C> {
+impl Desk {
     pub fn create(config: EngineConfig) -> Result<(Self, Engine, Reader)> {
         let (engine, control, program) = mixer_engine::new(config)?;
         Ok((Desk::new(control), engine, program))
@@ -311,7 +292,7 @@ impl<C: ?Sized + InsertControl> Desk<C> {
         build: impl FnOnce(&InsertSpec) -> std::result::Result<(K, I), E>,
     ) -> Result<()>
     where
-        Box<C>: From<K>,
+        K: InsertControl + 'static,
         I: Insert + 'static,
         E: Into<BoxError>,
     {
@@ -337,7 +318,7 @@ impl<C: ?Sized + InsertControl> Desk<C> {
         self.inserts.hold(
             id,
             Held {
-                control: Box::from(control),
+                control: Box::new(control),
                 placement: Some(Placement {
                     name: name.to_string(),
                     channel: channel.to_string(),
@@ -376,7 +357,6 @@ impl<C: ?Sized + InsertControl> Desk<C> {
         self.inserts.reclaim(&mut self.control);
         let mut notices = Vec::new();
         for (_, held) in self.inserts.iter_mut() {
-            held.control.poll();
             if let Some(placement) = &mut held.placement
                 && !placement.failure_told
                 && let Some(failure) = held.control.failure()
@@ -601,7 +581,7 @@ impl<C: ?Sized + InsertControl> Desk<C> {
 // Otherwise the desk asks for its inserts back and waits a while; an insert whose
 // processing half is still out after that keeps its control half alive for good,
 // since a plugin dropped under its processor leaks it.
-impl<C: ?Sized + InsertControl> Drop for Desk<C> {
+impl Drop for Desk {
     fn drop(&mut self) {
         for (id, held) in self.inserts.iter_mut() {
             if held.placement.take().is_some() {

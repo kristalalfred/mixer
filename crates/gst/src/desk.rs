@@ -2,7 +2,7 @@ use crate::pad::{self, MixerDeskPad, MixerDeskSrcPad};
 use gst::glib;
 use gst::prelude::*;
 use gst::subclass::prelude::*;
-use mixer_desk::{BusSettings, ChannelSettings, SendDesk as Desk};
+use mixer_desk::{BusSettings, ChannelSettings, Desk};
 
 glib::wrapper! {
     pub struct MixerDesk(ObjectSubclass<imp::MixerDesk>)
