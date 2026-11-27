@@ -23,6 +23,10 @@ impl MixerDeskPad {
     pub(crate) fn keep(&self, settings: ChannelSettings) {
         *self.imp().settings.lock().unwrap() = settings;
     }
+
+    pub(crate) fn inserts(&self) -> Vec<Wanted> {
+        self.imp().inserts.lock().unwrap().clone()
+    }
 }
 
 impl MixerDeskSrcPad {
@@ -33,6 +37,43 @@ impl MixerDeskSrcPad {
     pub(crate) fn keep(&self, settings: BusSettings) {
         *self.imp().settings.lock().unwrap() = settings;
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Wanted {
+    pub(crate) name: String,
+    pub(crate) plugin: String,
+}
+
+fn parse_inserts(text: &str) -> Vec<Wanted> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| match entry.split_once('=') {
+            Some((name, plugin)) => Wanted {
+                name: name.trim().to_string(),
+                plugin: plugin.trim().to_string(),
+            },
+            None => Wanted {
+                name: entry.to_string(),
+                plugin: entry.to_string(),
+            },
+        })
+        .collect()
+}
+
+fn format_inserts(inserts: &[Wanted]) -> String {
+    inserts
+        .iter()
+        .map(|insert| {
+            if insert.name == insert.plugin {
+                insert.plugin.clone()
+            } else {
+                format!("{}={}", insert.name, insert.plugin)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn desk(pad: &impl IsA<gst::Pad>) -> Option<MixerDesk> {
@@ -72,6 +113,7 @@ mod imp {
     #[derive(Default)]
     pub struct MixerDeskPad {
         pub(crate) settings: Mutex<ChannelSettings>,
+        pub(crate) inserts: Mutex<Vec<Wanted>>,
     }
 
     #[glib::object_subclass]
@@ -102,12 +144,26 @@ mod imp {
                         .mutable_playing()
                         .build(),
                     switch("program", "Program", "Feeds the channel into program", true),
+                    glib::ParamSpecString::builder("inserts")
+                        .nick("Inserts")
+                        .blurb("CLAP plugins in order, as name=plugin separated by commas")
+                        .mutable_playing()
+                        .build(),
                 ]
             });
             &PROPERTIES
         }
 
         fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
+            if pspec.name() == "inserts" {
+                let text = value.get::<Option<String>>().unwrap().unwrap_or_default();
+                let inserts = parse_inserts(&text);
+                *self.inserts.lock().unwrap() = inserts.clone();
+                if let Some(desk) = desk(&*self.obj()) {
+                    desk.apply_inserts(&self.obj().name(), &inserts);
+                }
+                return;
+            }
             let settings = {
                 let mut settings = self.settings.lock().unwrap();
                 match pspec.name() {
@@ -126,6 +182,9 @@ mod imp {
         }
 
         fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
+            if pspec.name() == "inserts" {
+                return format_inserts(&self.inserts.lock().unwrap()).to_value();
+            }
             let settings = desk(&*self.obj())
                 .and_then(|desk| desk.channel_settings(&self.obj().name()))
                 .unwrap_or_else(|| *self.settings.lock().unwrap());

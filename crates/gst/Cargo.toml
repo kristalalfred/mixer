@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 gst = { package = "gstreamer", version = "0.25" }
 gst-audio = { package = "gstreamer-audio", version = "0.25" }
 gst-base = { package = "gstreamer-base", version = "0.25" }
-mixer-desk = { workspace = true, default-features = false }
+mixer-desk.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

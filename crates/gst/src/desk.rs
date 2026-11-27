@@ -1,4 +1,4 @@
-use crate::pad::{self, MixerDeskPad, MixerDeskSrcPad};
+use crate::pad::{self, MixerDeskPad, MixerDeskSrcPad, Wanted};
 use gst::glib;
 use gst::prelude::*;
 use gst::subclass::prelude::*;
@@ -25,6 +25,10 @@ impl MixerDesk {
                 apply_output(desk, name, settings);
             }
         });
+    }
+
+    pub(crate) fn apply_inserts(&self, channel: &str, inserts: &[Wanted]) {
+        self.imp().apply_inserts(channel, inserts);
     }
 
     pub(crate) fn channel_settings(&self, name: &str) -> Option<ChannelSettings> {
@@ -62,8 +66,8 @@ mod imp {
     use gst_audio::prelude::*;
     use gst_audio::subclass::prelude::*;
     use mixer_desk::{
-        Change, ChannelScene, ChannelSpec, DeskError, Engine, EngineConfig, Layout, OutputKind,
-        OutputScene, PROGRAM, Reader, Scene, Writer,
+        Change, ChannelScene, ChannelSpec, DeskError, Engine, EngineConfig, InsertScene, Layout,
+        OutputKind, OutputScene, PROGRAM, ParamState, Reader, Scene, Writer,
     };
     use std::sync::{LazyLock, Mutex};
     use std::time::Duration;
@@ -111,6 +115,7 @@ mod imp {
         layout: Layout,
         writer: Writer,
         staging: Vec<f32>,
+        inserts: Vec<Wanted>,
     }
 
     struct Output {
@@ -191,14 +196,20 @@ mod imp {
                 };
                 let name = pad.name();
                 if scene.channel(&name).is_none() {
+                    let waiting = inner.waiting.channel(&name);
                     scene.channels.push(ChannelScene {
                         settings: pad.settings(),
-                        sends: inner
-                            .waiting
-                            .channel(&name)
+                        sends: waiting
                             .map(|waiting| waiting.sends.clone())
                             .unwrap_or_default(),
-                        inserts: Vec::new(),
+                        inserts: pad
+                            .inserts()
+                            .into_iter()
+                            .map(|insert| InsertScene {
+                                params: waiting_params(waiting, &insert.name).to_vec(),
+                                name: insert.name,
+                            })
+                            .collect(),
                         name: name.to_string(),
                     });
                 }
@@ -253,7 +264,7 @@ mod imp {
                     gst::element_imp_warning!(
                         self,
                         gst::CoreError::Failed,
-                        ["cannot read the scene: {error}"]
+                        ("cannot read the scene: {error}")
                     );
                     return;
                 }
@@ -276,7 +287,7 @@ mod imp {
                     gst::element_imp_warning!(
                         self,
                         gst::CoreError::Failed,
-                        ["the scene skipped something: {problem}"]
+                        ("the scene skipped something: {problem}")
                     );
                 }
             }
@@ -305,7 +316,7 @@ mod imp {
                         gst::element_imp_error!(
                             self,
                             gst::CoreError::Failed,
-                            ["cannot start the mixer: {error}"]
+                            ("cannot start the mixer: {error}")
                         );
                         return None;
                     }
@@ -325,7 +336,72 @@ mod imp {
             inner.running.as_mut()
         }
 
-        fn channel(running: &mut Running, waiting: &Scene, pad: &MixerDeskPad) -> Option<usize> {
+        pub(super) fn apply_inserts(&self, channel: &str, inserts: &[Wanted]) {
+            let mut inner = self.inner.lock().unwrap();
+            let inner = &mut *inner;
+            let Some(running) = &mut inner.running else {
+                return;
+            };
+            if let Some(index) = running.channels.iter().position(|c| c.name == channel) {
+                self.load_inserts(running, index, &inner.waiting, inserts);
+            }
+        }
+
+        // Claude: the desk cannot reorder inserts, so everything after the first
+        // difference from the wanted list is unloaded and loaded again in order.
+        fn load_inserts(
+            &self,
+            running: &mut Running,
+            index: usize,
+            waiting: &Scene,
+            wanted: &[Wanted],
+        ) {
+            let channel = running.channels[index].name.clone();
+            let mut loaded = std::mem::take(&mut running.channels[index].inserts);
+            let kept = loaded
+                .iter()
+                .zip(wanted)
+                .take_while(|(loaded, wanted)| loaded == wanted)
+                .count();
+            for gone in loaded.drain(kept..) {
+                let _ = running.desk.remove(&gone.name);
+            }
+            for insert in &wanted[kept..] {
+                if let Err(error) = running
+                    .desk
+                    .add_plugin(&channel, &insert.name, &insert.plugin)
+                {
+                    gst::element_imp_warning!(
+                        self,
+                        gst::LibraryError::Init,
+                        ("{channel} cannot load {}: {error}", insert.plugin)
+                    );
+                    continue;
+                }
+                for param in waiting_params(waiting.channel(&channel), &insert.name) {
+                    if let Err(error) =
+                        running
+                            .desk
+                            .set_param(&insert.name, &param.param, &param.value)
+                    {
+                        gst::element_imp_warning!(
+                            self,
+                            gst::LibraryError::Settings,
+                            ("the scene could not set {}: {error}", insert.name)
+                        );
+                    }
+                }
+                loaded.push(insert.clone());
+            }
+            running.channels[index].inserts = loaded;
+        }
+
+        fn channel(
+            &self,
+            running: &mut Running,
+            waiting: &Scene,
+            pad: &MixerDeskPad,
+        ) -> Option<usize> {
             let name = pad.name();
             if let Some(index) = running.channels.iter().position(|c| c.name == name) {
                 return Some(index);
@@ -352,8 +428,11 @@ mod imp {
                 layout,
                 writer,
                 staging: Vec::new(),
+                inserts: Vec::new(),
             });
-            Some(running.channels.len() - 1)
+            let index = running.channels.len() - 1;
+            self.load_inserts(running, index, waiting, &pad.inserts());
+            Some(index)
         }
 
         fn connect_outputs(&self, inner: &mut Inner) {
@@ -387,7 +466,7 @@ mod imp {
                         gst::element_imp_warning!(
                             self,
                             gst::CoreError::Negotiation,
-                            ["{name} cannot play: {error}"]
+                            ("{name} cannot play: {error}")
                         );
                     }
                     Err(_) => {}
@@ -450,6 +529,9 @@ mod imp {
                 }
                 start += length;
             }
+            for notice in running.desk.maintain() {
+                gst::element_imp_warning!(self, gst::LibraryError::Failed, ("{notice}"));
+            }
 
             let segment = self.obj().src_pad().segment();
             let caps = gst_audio::AudioInfo::builder(gst_audio::AUDIO_FORMAT_F32, rate, 2)
@@ -492,6 +574,12 @@ mod imp {
                 .map(|output| output.pad.clone())
                 .collect()
         }
+    }
+
+    fn waiting_params<'a>(channel: Option<&'a ChannelScene>, insert: &str) -> &'a [ParamState] {
+        channel
+            .and_then(|channel| channel.inserts.iter().find(|held| held.name == insert))
+            .map_or(&[], |held| &held.params)
     }
 
     fn to_bytes(samples: &[f32], bytes: &mut [u8]) {
@@ -900,7 +988,7 @@ mod imp {
             }
             let inner = &mut *inner;
             let running = inner.running.as_mut().expect("started above");
-            let Some(index) = Self::channel(running, &inner.waiting, pad) else {
+            let Some(index) = self.channel(running, &inner.waiting, pad) else {
                 return false;
             };
             let Ok(map) = inbuf.map_readable() else {
